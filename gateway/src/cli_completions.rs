@@ -93,6 +93,7 @@ const NODE_FLAGS: &[&str] = &[
     "--advertise-host",
     "--allow-coordinator",
     "--allow-downloads",
+    "--allow-experimental-distributed",
     "--allow-insecure-lan",
     "--allow-plaintext",
     "--allow-remote-host-priv",
@@ -188,7 +189,10 @@ _locaility_complete() {{
             COMPREPLY=( $(compgen -W "--self --version --bin-dir --dry-run --offline --yes --reconfigure --from-source --no-build --no-rules --no-link --resources --layout --profile --runtime" -- "$cur") )
             ;;
         install)
-            COMPREPLY=( $(compgen -W "--layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --install-prereqs --no-rules --no-link --yes --dry-run --offline" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--bin-only --stage-licenses-from --layout --profile --resources --runtime --context --platform --worker-platform --exclude-platform --bin-dir --iteration-level --max-rounds --max-send-backs --prune-unused --from-source --no-build --harness --install-harness --install-prereqs --no-rules --no-link --yes --dry-run --offline" -- "$cur") )
+            ;;
+        bench)
+            COMPREPLY=( $(compgen -W "ab cloud charts speed calibrate challenge radar trial sync-priors submit --role --suite --promote --json --self-test --help" -- "$cur") )
             ;;
         doctor|detect|version)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
@@ -219,6 +223,9 @@ _locaility_complete() {{
             ;;
         profile)
             COMPREPLY=( $(compgen -W "list show set unset calibrate sync contribute --json --task --posture --policy --apply --dry-run --force --offline --require-attestation --no-pr --out --family --yes" -- "$cur") )
+            ;;
+        review-packet)
+            COMPREPLY=( $(compgen -W "--base --out --audit --no-audit --author-model --risk --help" -- "$cur") )
             ;;
     esac
 }}
@@ -310,8 +317,12 @@ _locaility_dispatch() {{
                     _describe 'option' cmds
                     ;;
                 install)
-                    cmds=(--dry-run --offline --yes --no-rules --no-link --from-source --no-build)
+                    cmds=(--bin-only --stage-licenses-from --bin-dir --dry-run --offline --yes --no-rules --no-link --from-source --no-build)
                     _describe 'option' cmds
+                    ;;
+                bench)
+                    cmds=(ab cloud charts speed calibrate challenge radar trial sync-priors submit --role --suite --promote --json --self-test --help)
+                    _describe 'bench action' cmds
                     ;;
                 profile)
                     cmds=(list show set unset calibrate sync contribute --json --dry-run --force --offline --require-attestation --no-pr)
@@ -344,6 +355,10 @@ _locaility_dispatch() {{
                 tui|top)
                     cmds=(--once --interval --tab slots models harnesses)
                     _describe 'tui option' cmds
+                    ;;
+                review-packet)
+                    cmds=(--base --out --audit --no-audit --author-model --risk --help)
+                    _describe 'review-packet option' cmds
                     ;;
             esac
             ;;
@@ -416,6 +431,15 @@ fn render_fish() -> String {
         "complete -c locaility -n '__fish_seen_subcommand_from install' -l offline -d 'Skip remote profile bundle sync'\n",
     );
     out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from install' -l bin-only -d 'Install binary and multi-call links without writing config'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from install' -l stage-licenses-from -r -d 'Stage license docs into state dir'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from bench' -a 'ab cloud charts speed calibrate challenge radar trial sync-priors submit'\n",
+    );
+    out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from profile' -a 'list show set unset calibrate sync contribute'\n",
     );
     out.push_str(
@@ -438,6 +462,15 @@ fn render_fish() -> String {
     );
     out.push_str(
         "complete -c locaility -n '__fish_seen_subcommand_from energy' -a 'status history'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l audit -r -a 'auto always off' -d 'Cross-model audit mode'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l no-audit -d 'Disable cross-model audit'\n",
+    );
+    out.push_str(
+        "complete -c locaility -n '__fish_seen_subcommand_from review-packet' -l author-model -r -d 'Author model to exclude'\n",
     );
     for cmd in LLM_USE_CMDS {
         out.push_str(&format!(
@@ -499,12 +532,18 @@ Register-ArgumentCompleter -Native -CommandName locaility -ScriptBlock {{
         @('list', 'check', 'audit', 'install', 'remove', '--prune-backups', '--dry-run', '--json', '--all')
     }} elseif ($tokens[1].Value -eq 'update') {{
         @('--self', '--version', '--bin-dir', '--dry-run', '--offline', '--yes', '--reconfigure', '--from-source', '--no-build', '--no-rules')
+    }} elseif ($tokens[1].Value -eq 'install') {{
+        @('--bin-only', '--stage-licenses-from', '--bin-dir', '--dry-run', '--offline', '--yes', '--from-source', '--no-build', '--no-rules', '--no-link')
+    }} elseif ($tokens[1].Value -eq 'bench') {{
+        @('ab', 'cloud', 'charts', 'speed', 'calibrate', 'challenge', 'radar', 'trial', 'sync-priors', 'submit', '--self-test', '--json', '--help')
     }} elseif ($tokens[1].Value -eq 'profile') {{
         @('list', 'show', 'set', 'unset', 'calibrate', 'sync', 'contribute', '--json', '--dry-run', '--force', '--offline', '--require-attestation', '--no-pr')
     }} elseif ($tokens[1].Value -eq 'harness') {{
         @('list', 'recommend', 'compare', 'prereqs', 'select', 'sync-models', 'run', 'test-drive', 'audit', 'skills', 'intel', 'dismiss', 'bridge', 'mcp', 'migrate', '--json', '--dry-run')
     }} elseif ($tokens[1].Value -eq 'secret') {{
         @('list', 'set', 'delete', 'backends', '--stdin', '--json')
+    }} elseif ($tokens[1].Value -eq 'review-packet') {{
+        @('--base', '--out', '--audit', '--no-audit', '--author-model', '--risk', '--help')
     }} else {{
         @('--help', '--json', '--dry-run')
     }}
@@ -591,6 +630,21 @@ mod tests {
             };
             assert!(script.contains(prune_flag), "{shell} missing {prune_flag}");
             assert!(script.contains(self_flag), "{shell} missing {self_flag}");
+            let bin_only_flag = if shell == "fish" {
+                "-l bin-only"
+            } else {
+                "--bin-only"
+            };
+            assert!(
+                script.contains(bin_only_flag),
+                "{shell} missing {bin_only_flag}"
+            );
+            for sub in ["ab", "cloud", "charts"] {
+                assert!(
+                    script.contains(sub),
+                    "{shell} completion missing bench subcommand {sub}"
+                );
+            }
         }
         assert!(render_completions("tcsh").is_err());
         assert_eq!(cmd_completions(&[]), 2);

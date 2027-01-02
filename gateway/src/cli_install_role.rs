@@ -196,22 +196,56 @@ pub fn generate_hex_token_32b() -> Result<String, String> {
 }
 
 #[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {
+    #[link_name = "SystemFunction036"]
+    fn SystemFunction036(buffer: *mut u8, len: u32) -> u8;
+}
+
+#[cfg(windows)]
 pub fn generate_hex_token_32b() -> Result<String, String> {
+    let mut buf = [0u8; 32];
+    if unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0 {
+        let mut out = String::with_capacity(64);
+        for b in buf {
+            out.push_str(&format!("{b:02x}"));
+        }
+        return Ok(out);
+    }
+    generate_hex_token_32b_powershell_fallback()
+}
+
+#[cfg(windows)]
+fn generate_hex_token_32b_powershell_fallback() -> Result<String, String> {
     let script = "$b = New-Object byte[] 32; \
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
         ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|e| format!("cannot run powershell for random bytes: {e}"))?;
-    if !out.status.success() {
-        return Err("powershell random byte generation failed".to_string());
+    let candidates = [
+        "powershell.exe",
+        "powershell",
+        "pwsh.exe",
+        "pwsh",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ];
+    let mut last_err = String::new();
+    for prog in candidates {
+        match std::process::Command::new(prog)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Ok(text);
+                }
+            }
+            Ok(out) => last_err = format!("status {}", out.status),
+            Err(e) => last_err = e.to_string(),
+        }
     }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.len() != 64 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("powershell returned an unexpected random token".to_string());
-    }
-    Ok(text)
+    Err(format!(
+        "cannot generate random token on Windows: {last_err}"
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]

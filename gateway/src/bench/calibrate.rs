@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::bench::energy_window;
 use crate::bench::report::aggregate;
 use crate::bench::speed_safety;
-use crate::bench::stream::{build_bench_case_headers, run_case_with_headers, CaseResult};
+use crate::bench::stream::{build_bench_case_headers, run_case_with_headers};
 use crate::bench::suites::{load_suites, BenchCase};
 use crate::cli_kit::take_opt_val;
 use crate::cli_use;
@@ -25,22 +25,26 @@ use crate::finder::actions::machine_state;
 use crate::reserve_gate;
 use crate::runtime;
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
-use crate::scorecard::store::{apply_task_outcome, open_readwrite};
-use crate::scorecard::{ScorecardKey, TaskOutcome};
+use crate::scorecard::ScorecardKey;
 use crate::selector::{infer_tier, Tier};
 use crate::state::build_backend_client;
 
-const CALIBRATE_USAGE: &str =
-    "locaility bench calibrate: bootstrap empirical scorecards on this node.
+pub use crate::bench::calibrate_record::{record_bench_cases_with_role, record_facet_only_cases};
 
-  locaility bench calibrate [--role ROLE] [--models M1,M2,...] [--max-challengers 1..3]
+const CALIBRATE_USAGE: &str =
+    "locaility bench calibrate: bootstrap empirical scorecards on local or remote nodes.
+
+  locaility bench calibrate [--role ROLE] [--models M1,M2,...] [--nodes all|N1,N2,...]
+                            [--modes gpu,hybrid,cpu,nvme] [--max-challengers 1..3]
                             [--cases N] [--suite PATH] [--busy-timeout SECS]
                             [--now] [--dry-run] [--json]
 
 Evaluates the baseline model plus 1 to 3 hardware-eligible installed challengers
 against deterministic verification cases and seeds <state-dir>/locaility.db
-`model_scorecards` (`is_seeded = true`). Uninstalled external challengers are
-reported as dry-run suggestions only and are never downloaded automatically.";
+`model_scorecards` and `facet_scorecards` (`is_seeded = true`). Passing `--modes`
+or `--dry-run` emits the 4-tier `(node x model x mode)` fit matrix without running
+live probes. Uninstalled external challengers are reported as dry-run suggestions
+only and are never downloaded automatically.";
 
 #[derive(Debug, Clone)]
 pub struct CalibrateOpts {
@@ -79,6 +83,7 @@ impl Default for CalibrateOpts {
 pub struct CalibratedModelSummary {
     pub model: String,
     pub node: String,
+    pub hardware_fingerprint: String,
     pub task_tier: String,
     pub cases_run: usize,
     pub cases_passed: usize,
@@ -308,127 +313,32 @@ pub fn pick_calibration_models(
         .collect())
 }
 
-/// True when a benchmark case failed before generating any tokens due to an HTTP,
-/// load, or hardware-capacity refusal rather than a model answer failure.
-pub fn is_pre_inference_transport_error(r: &CaseResult) -> bool {
-    !r.passed && r.error.is_some() && r.completion_tokens == 0
+pub(crate) fn format_calibrated_summary_line(s: &CalibratedModelSummary) -> String {
+    format!(
+        "calibrated {:<22} node={} fp={} tier={} pass={}/{} ({:.0}%) {:.1} tok/s {:.1} ms",
+        s.model,
+        s.node,
+        s.hardware_fingerprint,
+        s.task_tier,
+        s.cases_passed,
+        s.cases_run,
+        s.pass_rate * 100.0,
+        s.tok_s,
+        s.avg_latency_ms
+    )
 }
 
-/// Record benchmark case outcomes into `model_scorecards` and, when `role` maps to
-/// a canonical specialty facet, into `facet_scorecards` across its ancestor lineage.
-pub fn record_bench_cases_with_role(
-    state_dir: &Path,
-    cfg: &Config,
-    base_key: &ScorecardKey,
-    role: Option<&str>,
-    results: &[CaseResult],
-    energy_json: Option<&Value>,
-) {
-    let evaluable: Vec<&CaseResult> = results
-        .iter()
-        .filter(|r| !is_pre_inference_transport_error(r))
-        .collect();
-    if evaluable.is_empty() {
-        return;
-    }
-    let Ok(conn) = open_readwrite(state_dir) else {
-        return;
-    };
-    let total_wh = energy_json
-        .and_then(|e| {
-            e.get("net_wh")
-                .and_then(Value::as_f64)
-                .or_else(|| e.get("total_wh").and_then(Value::as_f64))
-        })
-        .filter(|v| v.is_finite() && *v >= 0.0);
-    let per_case_wh = total_wh.map(|w| w / (evaluable.len() as f64));
-    let canonical_facet =
-        role.and_then(crate::bench::auto_probe_facets::bench_role_to_canonical_facet);
-    let skip_base_card = cfg
-        .models
-        .get(&base_key.model_id)
-        .is_some_and(|s| crate::runtime::engines::is_dedicated_media_runtime(s.runtime.as_deref()));
-    for r in evaluable {
-        let latency_ms = (r.elapsed_ms > 0.0).then_some(r.elapsed_ms);
-        let tok_s = (r.tok_s > 0.0).then_some(r.tok_s);
-        if !skip_base_card {
-            let _ = apply_task_outcome(
-                &conn,
-                &TaskOutcome {
-                    key: base_key.clone(),
-                    local_passed: r.passed,
-                    cloud_reviews: 0,
-                    escalated_to_cloud: false,
-                    latency_ms,
-                    tok_s,
-                    measured_wh: per_case_wh,
-                    is_bootstrap_seed: true,
-                    prior_source: Some("bench_calibrate".to_string()),
-                },
-                &cfg.router,
-            );
-        }
-        if let Some(ref facet) = canonical_facet {
-            let _ = crate::scorecard::facet_store::record_facet_lineage_outcome(
-                &conn,
-                &base_key.node_id,
-                &base_key.hardware_fingerprint,
-                &base_key.model_id,
-                Some(facet.as_str()),
-                base_key.task_tier,
-                r.passed,
-                false,
-                latency_ms,
-                tok_s,
-                per_case_wh,
-                &cfg.router,
-            );
+pub(crate) fn report_hardware_fingerprint(
+    explicit_nodes: &[String],
+    node_fps: &std::collections::BTreeMap<String, String>,
+    local_fp: &str,
+) -> String {
+    if explicit_nodes.len() == 1 {
+        if let Some(fp) = node_fps.get(&explicit_nodes[0]) {
+            return fp.clone();
         }
     }
-}
-
-/// Record specialty idle-probe case outcomes strictly into `facet_scorecards` so
-/// cross-tier specialty probing updates Empirical-Bayes facet posteriors without
-/// skewing out-of-tier `model_scorecards` escalation thresholds.
-pub fn record_facet_only_cases(
-    state_dir: &Path,
-    cfg: &Config,
-    base_key: &ScorecardKey,
-    role_or_facet: &str,
-    results: &[CaseResult],
-) {
-    let evaluable: Vec<&CaseResult> = results
-        .iter()
-        .filter(|r| !is_pre_inference_transport_error(r))
-        .collect();
-    if evaluable.is_empty() {
-        return;
-    }
-    let Some(facet) = crate::bench::auto_probe_facets::bench_role_to_canonical_facet(role_or_facet)
-    else {
-        return;
-    };
-    let Ok(conn) = open_readwrite(state_dir) else {
-        return;
-    };
-    for r in evaluable {
-        let latency_ms = (r.elapsed_ms > 0.0).then_some(r.elapsed_ms);
-        let tok_s = (r.tok_s > 0.0).then_some(r.tok_s);
-        let _ = crate::scorecard::facet_store::record_facet_lineage_outcome(
-            &conn,
-            &base_key.node_id,
-            &base_key.hardware_fingerprint,
-            &base_key.model_id,
-            Some(facet.as_str()),
-            base_key.task_tier,
-            r.passed,
-            false,
-            latency_ms,
-            tok_s,
-            None,
-            &cfg.router,
-        );
-    }
+    local_fp.to_string()
 }
 
 pub fn cmd_bench_calibrate(argv: &[String], state_dir: PathBuf) -> i32 {
@@ -587,17 +497,22 @@ async fn run_calibrate(
         eprintln!("locaility: download lock is active; deferring calibration");
         return 4;
     }
-    let touches_local = explicit_nodes.is_empty() || explicit_nodes.iter().any(|n| n == "local");
-    if touches_local && (cfg.runtime != "static" || raw_cfg.get("resources").is_some()) {
-        let first_model = &work_pairs[0].0;
+    let first_local_model = work_pairs
+        .iter()
+        .find(|(_, n, _)| n == "local")
+        .map(|(m, _, _)| m.as_str());
+    let touches_local = first_local_model.is_some();
+    if let Some(local_model) =
+        first_local_model.filter(|_| cfg.runtime != "static" || raw_cfg.get("resources").is_some())
+    {
         let need_gib = cfg
             .models
-            .get(first_model)
+            .get(local_model)
             .map(|s| s.memory_gib.max(s.size_gib.unwrap_or(0.0)))
             .filter(|&v| v > 0.0);
         if let Err(e) = reserve_gate::acquire_for(
             state_dir,
-            first_model,
+            local_model,
             need_gib,
             opts.busy_timeout_s.max(1) as f64,
             "gpu",
@@ -694,6 +609,7 @@ async fn run_calibrate(
         summaries.push(CalibratedModelSummary {
             model: model.clone(),
             node: node.clone(),
+            hardware_fingerprint: node_fp.to_string(),
             task_tier: tier.as_str().to_string(),
             cases_run: stats.total,
             cases_passed: stats.passed,
@@ -708,10 +624,11 @@ async fn run_calibrate(
         speed_safety::release_bench_hold(&gateway, &admin_hdrs, &hold_id).await;
     }
 
+    let report_fp = report_hardware_fingerprint(&explicit_nodes, &node_fps, &hw_fp);
     let report = json!({
         "role": opts.role,
         "task_tier": tier.as_str(),
-        "hardware_fingerprint": hw_fp,
+        "hardware_fingerprint": report_fp,
         "calibrated": summaries,
         "uninstalled_suggestions": suggestions,
     });
@@ -722,16 +639,7 @@ async fn run_calibrate(
         );
     } else {
         for s in &summaries {
-            println!(
-                "calibrated {:<22} tier={} pass={}/{} ({:.0}%) {:.1} tok/s {:.1} ms",
-                s.model,
-                s.task_tier,
-                s.cases_passed,
-                s.cases_run,
-                s.pass_rate * 100.0,
-                s.tok_s,
-                s.avg_latency_ms
-            );
+            println!("{}", format_calibrated_summary_line(s));
         }
     }
     0
@@ -740,3 +648,7 @@ async fn run_calibrate(
 #[cfg(test)]
 #[path = "calibrate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "calibrate_remote_tests.rs"]
+mod remote_tests;

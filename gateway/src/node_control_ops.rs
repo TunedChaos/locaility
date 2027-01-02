@@ -19,7 +19,7 @@ use crate::control::{execution_locked_response, parse_json_object, resolve_dry_r
 use crate::error::GatewayError;
 use crate::finder::actions::{load_state_config, normalized_models_map, pending_rows};
 use crate::finder::hf::{is_model_downloaded, load_catalog, model_caps};
-use crate::finder::prune::{parse_models_cleanup_config, plan_prune, query_model_usage};
+use crate::finder::prune::plan_prune_from_state_dir;
 use crate::node::NodeState;
 use crate::node_control::{auth_and_read, compute_worker_locks, read_config_json, scrubbed_reply};
 use crate::service::{execute_service_json, ServiceJsonReq};
@@ -81,10 +81,7 @@ pub(crate) async fn control_get_models(
     let payload = tokio::task::spawn_blocking(move || {
         let cfg = load_state_config(&state_dir);
         if view == "prune" {
-            let cc = parse_models_cleanup_config(&cfg);
-            let now_s = crate::monitor::now_epoch();
-            let usage = query_model_usage(&state_dir, cc.window_days, now_s);
-            let report = plan_prune(&cfg, &usage, Some(cc.window_days), None);
+            let report = plan_prune_from_state_dir(&state_dir, &cfg, None, None);
             return json!({ "view": "prune", "report": report });
         }
         let models: Vec<Value> = normalized_models_map(&cfg)
@@ -143,10 +140,7 @@ pub(crate) async fn control_post_models(
             let min_req = req_json.get("min_requests").and_then(Value::as_u64);
             let rep = match tokio::task::spawn_blocking(move || {
                 let cfg = load_state_config(&state_dir);
-                let cc = parse_models_cleanup_config(&cfg);
-                let eff_win = win.unwrap_or(cc.window_days);
-                let usage = query_model_usage(&state_dir, eff_win, crate::monitor::now_epoch());
-                plan_prune(&cfg, &usage, Some(eff_win), min_req)
+                plan_prune_from_state_dir(&state_dir, &cfg, win, min_req)
             })
             .await
             {

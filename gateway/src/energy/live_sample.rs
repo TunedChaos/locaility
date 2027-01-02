@@ -1,7 +1,7 @@
 // gateway/src/energy/live_sample.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Instant `1 Hz` live power sample endpoint (`GET /admin/energy/sample?node=local|<worker>`)
-//! used by `locaility bench speed`, `locaility bench`, and `scripts/bench-cloud.mjs`
+//! used by `locaility bench speed`, `locaility bench`, and `locaility bench cloud`
 //! to record pre-run idle tares and high-resolution benchmark energy windows.
 
 use std::sync::Mutex;

@@ -3,7 +3,7 @@ This page walks from an empty machine to a working local model setup.
 ## Requirements
 
 - Linux, macOS, or Windows (native). No Python or Rust runtime required when using prebuilt signed release binaries.
-- A model runtime for your profile: llama.cpp, vLLM, SGLang, or MLX (see [`profiles/`](https://github.com/TunedChaos/locaility/tree/main/profiles)).
+- A model runtime for your profile: llama.cpp, vLLM, SGLang, or MLX (see [`docs/profiles/`](https://github.com/TunedChaos/locaility/tree/main/docs/profiles)).
 - Optional: Rust toolchain (`rustup` / `cargo`) if you prefer building from source via `scripts/install.sh --from-source` or `locaility install --from-source`.
 - **Hardware verification status:** `llamacpp-single` (Linux `x86_64` AMD/NVIDIA), `distributed` (`locaility-node` LAN pooling), and `cpu` / `1-hybrid` are verified on real hardware. Prebuilt binaries for Linux, macOS (`arm64`), and Windows are verified in CI. `mlx-apple` ([#7](https://github.com/TunedChaos/locaility/issues/7)) and `multi-gpu` vLLM/SGLang ([#8](https://github.com/TunedChaos/locaility/issues/8)) are **experimental / community-verified**; see [[Hardware Profiles and Resources|Hardware-Profiles-and-Resources]].
 
@@ -65,7 +65,7 @@ Running directly from a source checkout before `locaility` is on `PATH`? Build a
 
 ## Add a model
 
-Add models to the config (the profile files in [`profiles/`](https://github.com/TunedChaos/locaility/tree/main/profiles) show example entries), or let the model finder do it:
+Add models to the config (the profile files in [`docs/profiles/`](https://github.com/TunedChaos/locaility/tree/main/docs/profiles) show example entries), or let the model finder do it:
 
 ```sh
 llm-find need "code assistant"      # rank candidates by memory fit against your slots

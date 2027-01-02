@@ -13,7 +13,7 @@ Every task is verified deterministically by `rustc --edition=2021 --test` (with 
 - **Latest 39-run profile-tuned report & live charts:** [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md)
 - **Sanitized archived dataset:** [`cloud-comparison-v0.10.json`](cloud-comparison-v0.10.json)
 - **Task suites:** [`ab-tasks.json`](ab-tasks.json) (12 Routine tasks) + [`ab-tasks-hard.json`](ab-tasks-hard.json) (8 Tier 2 Hard tasks)
-- **Zero-Python runner & chart generator:** [`scripts/bench-cloud.mjs`](../../scripts/bench-cloud.mjs), [`scripts/bench-charts.mjs`](../../scripts/bench-charts.mjs)
+- **Built-in Rust runner & chart generator:** `locaility bench cloud`, `locaility bench charts`
 - **Prior local-only throughput & 12-task sweep:** [`results-v0.10.md`](results-v0.10.md)
 
 ## 1. Visual Trade-Off Charts
@@ -21,7 +21,7 @@ Every task is verified deterministically by `rustc --edition=2021 --test` (with 
 The repository's live PNG charts in `docs/images/bench-*.png` now visualize the latest 39-run `v0.11` profile-tuned study in [`cloud-comparison-v0.11.md`](cloud-comparison-v0.11.md#2-visual-trade-off-overview). To re-render the historical 24-run `v0.10` charts locally from the archived JSON dataset:
 
 ```sh
-node scripts/bench-charts.mjs --in docs/benchmarks/cloud-comparison-v0.10.json --out-dir /tmp/v010-charts
+locaility bench charts --in docs/benchmarks/cloud-comparison-v0.10.json --out-dir /tmp/v010-charts
 ```
 
 ## 2. Complete 20-Task Results (24 Charted Runs)
@@ -114,7 +114,7 @@ Legend: `PASS` = passed round 1; `P(rN)` = local iterate loop rescued on round `
 
 ### 5.2 Partial Runs Halted by the `$5.00` Circuit Breaker
 
-To respect the `$5.00` hard cap, the budget guard in `scripts/bench-cloud.mjs` halted the Gemini lanes cleanly before exceeding the ceiling. Partial runs are stored separately under `partial_budget_halted` in [`cloud-comparison-v0.10.json`](cloud-comparison-v0.10.json) and excluded from the 20-task charts so incomplete runs never skew comparisons:
+To respect the `$5.00` hard cap, the budget guard in `locaility bench cloud` halted the Gemini lanes cleanly before exceeding the ceiling. Partial runs are stored separately under `partial_budget_halted` in [`cloud-comparison-v0.10.json`](cloud-comparison-v0.10.json) and excluded from the 20-task charts so incomplete runs never skew comparisons:
 
 | Model | Effort | Completed | Passed | Routine | Hard | Spend | Notes |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -124,38 +124,38 @@ To respect the `$5.00` hard cap, the budget guard in `scripts/bench-cloud.mjs` h
 
 ## 6. Reproducing This Benchmark
 
-Requires Node.js `20+`, `rustc`, `jq`, and `rsvg-convert` (zero Python). Set only the provider keys you want to test (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) and always set `--budget-usd`:
+Requires `locaility`, `rustc`, and `rsvg-convert` (zero Python or Node.js). Set only the provider keys you want to test (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) and always set `--budget-usd`:
 
 ```sh
 # 1. Local model (20 tasks, iterate pass@5, $0 API spend)
 llm-use load qwen4
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm local --model qwen4 --suite both --max-rounds 5 --max-tokens 4096 \
   --out local-qwen4.json
 llm-use down
 
 # 2. Direct cloud model (20 tasks, pass@1, hard spend circuit breaker)
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm cloud --provider gemini --model gemini-3.8-flash --effort low \
   --suite both --max-tokens 4096 --budget-usd 1.00 \
   --out cloud-gemini-3.8-flash-low.json
 
 # 3. Profile-tuned OpenRouter model via rules/model_profiles.json (--use-profile)
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm cloud --provider openrouter --model deepseek/deepseek-v4.1-flash-1017 \
   --use-profile --posture quality --suite both --budget-usd 0.25 \
   --out openrouter-deepseek-v4.1-flash-1017-prof.json
 
 # 4. Live LocAIlity Hybrid arm (local iterate -> escalate unresolved failures only)
 llm-use load qwen4
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm hybrid --model qwen4 --escalate-provider anthropic --escalate-model claude-sonnet-5-6 \
   --suite both --max-rounds 5 --max-tokens 4096 --budget-usd 1.00 \
   --out hybrid-qwen4-sonnet.json
 llm-use down
 
 # 5. Regenerate all 4 retina PNG charts from the aggregated JSON
-node scripts/bench-charts.mjs \
+locaility bench charts \
   --in docs/benchmarks/cloud-comparison-v0.10.json \
   --out-dir docs/images
 ```

@@ -164,6 +164,70 @@ pub(super) fn load_all_facet_scorecards(
     Ok(out)
 }
 
+/// Load all `facet_scorecards` for `node_id` matching `base_fingerprint` or any
+/// arm-suffixed `<base_fingerprint>:<mode>[:<runtime>]` variant. When
+/// `base_fingerprint` is empty, returns all rows for `node_id`.
+pub fn list_for_node_base_fingerprint(
+    conn: &Connection,
+    node_id: &str,
+    base_fingerprint: &str,
+) -> Result<Vec<FacetScorecard>, String> {
+    let has_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'facet_scorecards'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_table == 0 {
+        return Ok(Vec::new());
+    }
+    let fp = base_fingerprint.trim();
+    if fp.is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "SELECT node_id, hardware_fingerprint, model_id, facet, task_tier,
+                        alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+                        total_runs, escalations, last_used_at, updated_at
+                 FROM facet_scorecards
+                 WHERE node_id = ?1
+                 ORDER BY total_runs DESC, facet ASC, model_id ASC",
+            )
+            .map_err(|e| format!("prepare facet_scorecards by node failed: {e}"))?;
+        let rows = stmt
+            .query_map(params![node_id], row_to_card)
+            .map_err(|e| format!("query facet_scorecards by node failed: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| format!("decode facet_scorecards failed: {e}"))?);
+        }
+        return Ok(out);
+    }
+    let lower = format!("{fp}:");
+    let upper = format!("{fp};");
+    let mut stmt = conn
+        .prepare(
+            "SELECT node_id, hardware_fingerprint, model_id, facet, task_tier,
+                    alpha, beta, ewma_latency_ms, ewma_tok_s, ewma_wh,
+                    total_runs, escalations, last_used_at, updated_at
+             FROM facet_scorecards
+             WHERE node_id = ?1
+               AND (hardware_fingerprint = ?2
+                    OR (hardware_fingerprint >= ?3 AND hardware_fingerprint < ?4))
+             ORDER BY total_runs DESC, facet ASC, model_id ASC",
+        )
+        .map_err(|e| format!("prepare facet_scorecards by base fp failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![node_id, fp, lower, upper], row_to_card)
+        .map_err(|e| format!("query facet_scorecards by base fp failed: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("decode facet_scorecards by base fp failed: {e}"))?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
 pub fn list_for_node_fingerprint(
     conn: &Connection,
     node_id: &str,
@@ -542,6 +606,9 @@ pub fn merge_remote_worker_facet_summaries(
         } else {
             existing.as_ref().map_or(0.0, |c| c.ewma_wh)
         };
+        let last_used = existing
+            .and_then(|c| c.last_used_at)
+            .or_else(|| (total_runs > 0).then(|| now.clone()));
         conn.execute(
             "INSERT INTO facet_scorecards (
                node_id, hardware_fingerprint, model_id, facet, task_tier,
@@ -571,7 +638,7 @@ pub fn merge_remote_worker_facet_summaries(
                 wh,
                 total_runs as i64,
                 escalations as i64,
-                existing.and_then(|c| c.last_used_at),
+                last_used,
                 now,
             ],
         )

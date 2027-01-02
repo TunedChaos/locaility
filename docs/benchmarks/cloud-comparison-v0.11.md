@@ -16,7 +16,7 @@ Every single task is graded deterministically by `rustc --edition=2021 --test` (
 - **Sanitized dataset:** [`cloud-comparison-v0.11.json`](cloud-comparison-v0.11.json)
 - **Prior `4K` unprofiled baseline (`v0.10.10` / `v0.11.0`):** [`cloud-comparison-v0.10.md`](cloud-comparison-v0.10.md)
 - **Task suites:** [`ab-tasks.json`](ab-tasks.json) (12 Routine tasks) + [`ab-tasks-hard.json`](ab-tasks-hard.json) (8 Tier 2 Hard tasks)
-- **Zero-Python runner & chart generator:** [`scripts/bench-cloud.mjs`](../../scripts/bench-cloud.mjs), [`scripts/bench-charts.mjs`](../../scripts/bench-charts.mjs)
+- **Built-in Rust runner & chart generator:** `locaility bench cloud`, `locaility bench charts`
 
 ---
 
@@ -202,9 +202,9 @@ Key distributed takeaways:
 
 ## 5. Methodology Transparency, Spend Ledger & Excluded SKUs
 
-- **Hard `$10.00` cumulative session budget (`$8.0343` actual spend):** Every cloud and Hybrid invocation shared one append-only JSONL spend ledger (`--budget-usd 10.00`) plus pre-call worst-case token reservation (`wouldExceedBudget` in [`scripts/lib/bench-profiles.mjs`](../../scripts/lib/bench-profiles.mjs)) so the final task could never overshoot `$10.00`. Total session cloud API spend across all Wave A, Wave B, smoke-test, and Hybrid calls finished at **`$8.0343`** (`$1.97` below the `$10.00` cap).
+- **Hard `$10.00` cumulative session budget (`$8.0343` actual spend):** Every cloud and Hybrid invocation shared one append-only JSONL spend ledger (`--budget-usd 10.00`) plus pre-call worst-case token reservation (`would_exceed_budget` in `locaility bench cloud`) so the final task could never overshoot `$10.00`. Total session cloud API spend across all Wave A, Wave B, smoke-test, and Hybrid calls finished at **`$8.0343`** (`$1.97` below the `$10.00` cap).
 - **Hardware provenance:** Local coordinator runs executed sequentially on an anonymized Linux `x86_64` workstation (16-core desktop CPU, 32 GiB RAM, 24 GiB RDNA3 GPU `slot1` with `20.4 GiB` shared budget, `llama.cpp` Vulkan build `13732`). Distributed LAN worker runs executed through `locaility-gateway` over HMAC-signed, identity-pinned LAN transport to an anonymized secondary Linux `x86_64` node (12-core desktop CPU, 32 GiB RAM, 8 GiB Pascal GPU `worker-gpu` with `6.0 GiB` slot budget). `qwen3-0.6b` was benchmarked on both `slot1` (`517.6 tok/s` overall) and `worker-gpu` (`201.0 tok/s` overall; `2,734.3 tok/s` PP and `220.6 tok/s` TG in 5-repeat served speed probes) so both hardware brackets (`gpu-24g` and `gpu-8g`) are directly comparable on the exact same 20-task suite.
-- **Wall-power electricity reference (`$0.16/kWh` USD):** When USB HID UPS wall-power telemetry is active on the serving node (`GET /admin/energy/sample`), `scripts/bench-cloud.mjs`, `locaility bench`, and `locaility bench speed` capture a `1 Hz` pre-run idle tare and per-task power window and compute `electricity_cost_usd` using `--cost-per-kwh <usd>`, else `energy.cost_per_kwh`, else the standard **`$0.16/kWh` USD reference default** (`cost_per_kwh_source: "default_reference_usd"`). Raw community run files in `TunedChaos/locaility-benchmarks` omit personal utility tariffs for privacy, while `leaderboard-v1.json` derives `est_electricity_cost_usd` at the same `$0.16/kWh` USD reference baseline (`reference_cost_per_kwh_usd: 0.16`).
+- **Wall-power electricity reference (`$0.16/kWh` USD):** When USB HID UPS wall-power telemetry is active on the serving node (`GET /admin/energy/sample`), `locaility bench cloud`, `locaility bench`, and `locaility bench speed` capture a `1 Hz` pre-run idle tare and per-task power window and compute `electricity_cost_usd` using `--cost-per-kwh <usd>`, else `energy.cost_per_kwh`, else the standard **`$0.16/kWh` USD reference default** (`cost_per_kwh_source: "default_reference_usd"`). Raw community run files in `TunedChaos/locaility-benchmarks` omit personal utility tariffs for privacy, while `leaderboard-v1.json` derives `est_electricity_cost_usd` at the same `$0.16/kWh` USD reference baseline (`reference_cost_per_kwh_usd: 0.16`).
 - **Retired or credit-gated SKUs recorded in `unavailable_or_credit_gated`:**
   1. `gemini-4-argon`: Google's Generative Language API returned `HTTP 404 NOT_FOUND` (`"models/gemini-4-argon is no longer available to new users. Please update your code to use models/gemini-4-carbon"`). `gemini-4-carbon` is fully measured above (`17/20`, `$0.3142`).
   2. `deepseek/deepseek-r1-0528` & `deepseek/deepseek-v4-pro`: The prepaid OpenRouter test wallet reached `$0.0029` remaining (`HTTP 402 openrouter_credits`) after completing `deepseek-v4.1-flash-1214` (`19/20`, `$0.0057`) and `deepseek-v4-flash` (`14/20`, `$0.0175`). Both profiles remain seeded in `TunedChaos/locaility-profiles` at `suite_version: "catalog-v1"` with verified zero-drift pricing rather than fabricating unmeasured scores.
@@ -214,15 +214,15 @@ Key distributed takeaways:
 
 ```sh
 # 1. Verify profile catalog merge, 33-variant rate table, 402 step-down, and 2D label solver
-node scripts/bench-cloud.mjs --self-test
+locaility bench cloud --self-test
 
 # 2. Local model with balanced family profile ($0.00 API spend)
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm local --provider local --model qwen4 \
   --suite both --use-profile --posture balanced \
 # 2b. Pin a 20-task run to a dedicated LAN worker slot (verifies X-LOCAILITY-Slot on every round)
 llm-use load qwen3-0.6b --slot worker-gpu
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm local --provider local --model qwen3-0.6b \
   --expect-slot worker-gpu --label-tag "LAN worker" \
   --suite both --use-profile --posture balanced \
@@ -230,14 +230,14 @@ node scripts/bench-cloud.mjs \
 llm-use down
 
 # 3. Direct cloud or OpenRouter variant with shared spend circuit breaker
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm cloud --provider gemini --model gemini-3.7-flash \
   --suite both --use-profile --posture balanced \
   --budget-usd 10.00 --ledger spend-ledger.jsonl \
   --out cloud-gemini-3.7-flash.json
 
 # 4. LocAIlity Hybrid escalation arm (local iterate -> cloud rescue on unresolved tasks only)
-node scripts/bench-cloud.mjs \
+locaility bench cloud \
   --arm hybrid --model qwen4 \
   --escalate-provider anthropic --escalate-model claude-haiku-5-5 \
   --suite both --use-profile --posture balanced \
@@ -246,7 +246,7 @@ node scripts/bench-cloud.mjs \
 llm-use down
 
 # 5. Render all 4 retina 2x PNG comparison charts
-node scripts/bench-charts.mjs \
+locaility bench charts \
   --in docs/benchmarks/cloud-comparison-v0.11.json \
   --out-dir docs/images
 ```

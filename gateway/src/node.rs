@@ -34,7 +34,7 @@ const NODE_ID_HEADER: &str = "x-locaility-node-id";
 /// the worker event pusher can forward the draining event to the coordinator.
 const DRAIN_FLUSH: Duration = Duration::from_millis(250);
 
-const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-coordinator ID] [--allow-downloads] [--allow-remote-host-priv] [--allow-insecure-lan] [--allow-plaintext]
+const USAGE: &str = "usage: locaility-node [--host HOST] [--port PORT] [--advertise-host HOST] [--config PATH] [--state-dir DIR] [--token-env VAR] [--node-id ID] [--coordinator-event-url URL] [--allow-coordinator ID] [--allow-downloads] [--allow-experimental-distributed] [--allow-remote-host-priv] [--allow-insecure-lan] [--allow-plaintext]
 
 Options:
   --host HOST            bind host (default 127.0.0.1)
@@ -47,6 +47,7 @@ Options:
   --coordinator-event-url URL  push lifecycle events to this coordinator URL (overrides config gateway.coordinator_event_url)
   --allow-coordinator ID allowlist coordinator UUID or LAN IP/CIDR for Mode B RPC shards (repeatable or comma-separated)
   --allow-downloads      opt in to coordinator-triggered model downloads on this worker (default disabled)
+  --allow-experimental-distributed  opt in to experimental multi-node vLLM+Ray and SGLang worker execution (default disabled)
   --allow-remote-host-priv  opt in to remote /control/config mutations of host binary/arg fields (default disabled)
   --allow-insecure-lan   allow non-loopback bind without token
   --allow-plaintext      allow plaintext http for --coordinator-event-url on non-loopback hosts
@@ -79,6 +80,7 @@ pub struct NodeArgs {
     pub signing_key_env: Option<String>,
     pub max_skew_s: i64,
     pub allowed_coordinators: Vec<String>,
+    pub allow_experimental_distributed: bool,
 }
 
 pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, String> {
@@ -100,6 +102,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         signing_key_env: None,
         max_skew_s: node_transport::DEFAULT_MAX_SKEW_S,
         allowed_coordinators: Vec::new(),
+        allow_experimental_distributed: false,
     };
     while let Some(arg) = it.next() {
         let (key, inline) = match arg.split_once('=') {
@@ -111,6 +114,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<NodeArgs, Stri
         }
         if key == "--allow-downloads" {
             args.allow_downloads = true;
+            continue;
+        }
+        if key == "--allow-experimental-distributed" {
+            args.allow_experimental_distributed = true;
             continue;
         }
         if key == "--allow-remote-host-priv" {
@@ -249,9 +256,7 @@ pub(crate) struct NodeState {
     signing_key: String,
     max_skew_s: i64,
     replay: Arc<Mutex<ReplayCache>>,
-    /// Local event bus (issue #34): node lifecycle events, the worker-mode
-    /// event surface (/events, /events/ws, /events/wait), and the optional
-    /// push to the coordinator.
+    /// Local event bus (/events, /events/ws, /events/wait) and optional coordinator push.
     pub(crate) events: Arc<EventBus>,
     /// Opt-in gate for coordinator-triggered remote downloads (issue #59).
     pub(crate) allow_downloads: bool,
@@ -261,13 +266,14 @@ pub(crate) struct NodeState {
     pub(crate) restart_required: Arc<AtomicBool>,
     /// Worker-wide single-download lock so only one download runs at a time (issue #59).
     pub(crate) download_gate: Arc<Mutex<()>>,
-    /// Per-slot async locks so distinct slots (`worker-gpu` + `worker-cpu`) can
-    /// load and unload concurrently without holding `rt` across multi-second I/O.
+    /// Per-slot async locks so distinct slots load and unload concurrently.
     pub(crate) slot_locks: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>>,
     /// Worker-local energy sensors and UPS battery state machine.
     pub(crate) energy: Arc<crate::node_energy::NodeEnergyState>,
     /// Mode B loopback `rpc-server` session manager and AEAD tunnel registry.
     pub(crate) rpc: Arc<crate::node_rpc::RpcShardManager>,
+    /// Milestone 5 experimental `vLLM` + Ray and `SGLang` multi-node worker manager.
+    pub(crate) distributed: Arc<crate::node_distributed::DistributedWorkerManager>,
 }
 
 impl NodeState {
@@ -377,6 +383,9 @@ pub(crate) fn test_state_with_control_opts(
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
         rpc: Arc::new(crate::node_rpc::RpcShardManager::new(Vec::new())),
+        distributed: Arc::new(crate::node_distributed::DistributedWorkerManager::new(
+            false,
+        )),
     }
 }
 
@@ -422,6 +431,7 @@ pub(crate) fn node_router(state: NodeState, bind_host: String) -> Router {
         .route("/unload", post(unload_slot))
         .route("/down", post(down_all))
         .merge(crate::node_rpc::rpc_routes())
+        .merge(crate::node_distributed::distributed_routes())
         .route("/events", get(crate::events_node::node_events_sse))
         .route("/events/ws", get(crate::events_node::node_events_ws))
         .route("/events/wait", get(crate::events_node::node_events_wait))
@@ -669,6 +679,9 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         rpc: Arc::new(crate::node_rpc::RpcShardManager::new(
             args.allowed_coordinators,
         )),
+        distributed: Arc::new(crate::node_distributed::DistributedWorkerManager::new(
+            args.allow_experimental_distributed,
+        )),
     };
     let energy_task = crate::node_energy::spawn_worker_energy_loop(state.clone());
     // Worker-mode event pusher (issue #34): forward matching bus events to
@@ -682,6 +695,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     }
     let shutdown_events = Arc::clone(&events);
     let shutdown_rpc = Arc::clone(&state.rpc);
+    let shutdown_dist = Arc::clone(&state.distributed);
     let app = node_router(state, args.host.clone());
 
     let listener = match tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await {
@@ -711,6 +725,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     .with_graceful_shutdown(async move {
         crate::shutdown_signal().await;
         shutdown_rpc.stop_all().await;
+        shutdown_dist.stop_all().await;
         shutdown_events.emit_fields(
             NODE_DRAINING,
             EventFields::new().node(shutdown_node_id),

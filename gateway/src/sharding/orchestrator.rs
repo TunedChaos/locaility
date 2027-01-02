@@ -50,6 +50,14 @@ fn active_shards() -> &'static Mutex<HashMap<String, ActiveCoordinatorShard>> {
 
 pub async fn has_active_sharded_slot(slot_name: &str) -> bool {
     active_shards().lock().await.contains_key(slot_name)
+        || super::distributed_exec::has_active_experimental_slot(slot_name).await
+}
+
+pub fn try_active_session_id(slot_name: &str) -> Option<String> {
+    active_shards()
+        .try_lock()
+        .ok()
+        .and_then(|guard| guard.get(slot_name).map(|s| s.session_id.clone()))
 }
 
 pub(super) async fn snapshot_active_shards(
@@ -187,6 +195,7 @@ async fn start_one_remote_worker(
 
 pub async fn unload_sharded_slot(cfg: &Config, state_dir: &Path, slot_name: &str) {
     crate::reserve_gate::release_drive_slot(slot_name);
+    super::distributed_exec::unload_experimental_slot(cfg, state_dir, slot_name).await;
     let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
     rt.stop_proc(&format!("server-{slot_name}"));
     let active = active_shards().lock().await.remove(slot_name);
@@ -209,9 +218,23 @@ pub async fn load_sharded_slot(
     slot: &SlotConfig,
 ) -> Result<(RuntimeTarget, ShardPlan), LoadError> {
     let (eff_rt, eff_bin) = resolve_effective_runtime(cfg, Some(slot), model);
+    if matches!(eff_rt.as_str(), "sglang" | "vllm") {
+        return super::distributed_exec::load_experimental_distributed_slot(
+            cfg,
+            state_dir,
+            node_caps,
+            model_name,
+            model,
+            slot_name,
+            slot,
+            &eff_rt,
+            eff_bin.as_deref(),
+        )
+        .await;
+    }
     if !is_llamacpp_family(&eff_rt) {
         return Err(LoadError::Other(format!(
-            "sharded slot '{slot_name}' uses runtime '{eff_rt}'; Milestone 2 supports llama.cpp RPC runtimes"
+            "sharded slot '{slot_name}' uses unsupported sharding runtime '{eff_rt}' (expected llamacpp family, sglang, or vllm)"
         )));
     }
     let shard_nodes = normalize_shard_nodes(&slot.shard_nodes);

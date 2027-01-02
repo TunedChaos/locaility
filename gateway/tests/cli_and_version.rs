@@ -394,6 +394,30 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
     fs::create_dir_all(&dist).unwrap();
     fs::create_dir_all(&stage).unwrap();
     fs::copy(bin_path(), stage.join("locaility-gateway")).unwrap();
+    fs::write(stage.join("LICENSE"), "AGPL-3.0-or-later test fixture\n").unwrap();
+
+    let script_text = fs::read_to_string(&installer).expect("read install.sh");
+    assert!(
+        script_text.starts_with("#!/bin/sh\n"),
+        "install.sh must use strict POSIX #!/bin/sh shebang"
+    );
+    for (idx, line) in script_text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        assert!(
+            !trimmed.starts_with("local "),
+            "install.sh line {} contains non-POSIX `local`: {line}",
+            idx + 1
+        );
+    }
+    let syntax = Command::new("/bin/sh")
+        .args(["-n"])
+        .arg(&installer)
+        .status()
+        .expect("/bin/sh -n");
+    assert!(syntax.success(), "/bin/sh -n scripts/install.sh failed");
 
     let archive_name = format!("locaility-v{ver}-{target}.tar.gz");
     let archive_path = dist.join(&archive_name);
@@ -402,7 +426,7 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
         .arg(&archive_path)
         .args(["-C"])
         .arg(&stage)
-        .arg("locaility-gateway")
+        .args(["locaility-gateway", "LICENSE"])
         .output()
         .expect("tar archive");
     assert!(tar.status.success(), "tar failed");
@@ -450,6 +474,10 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
     ] {
         assert!(bin_dir.join(link).exists(), "missing launcher {link}");
     }
+    assert_eq!(
+        fs::read_to_string(tmp.path.join(".local/state/locaility/licenses/LICENSE")).unwrap(),
+        "AGPL-3.0-or-later test fixture\n"
+    );
 
     // Installed binary runs without Python on PATH.
     let v_out = Command::new(bin_dir.join("locaility"))

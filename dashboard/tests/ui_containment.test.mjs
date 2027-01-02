@@ -93,6 +93,15 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 	assert.match(facetCard, /id:\s*'game'/);
 	assert.match(facetCard, /id:\s*'security'/);
 	assert.match(facetCard, /id:\s*'office'/);
+	assert.match(facetCard, /filterFacetScorecardRows/);
+	assert.match(facetCard, /ewma_wh/);
+	assert.match(facetCard, /execution_mode/);
+	assert.match(facetCard, /row\.hardware_fingerprint/);
+
+	const prunePanel = readSrc('lib/components/models/ModelPrunePanel.svelte');
+	assert.match(prunePanel, /\bmin-w-0\b/);
+	assert.match(prunePanel, /\[overflow-wrap:anywhere\]/);
+	assert.match(prunePanel, /dominated/);
 
 	const bridgesCardPath = path.join(SRC_ROOT, 'lib/components/control/CompanionBridgesCard.svelte');
 	assert.equal(fs.existsSync(bridgesCardPath), true, 'CompanionBridgesCard.svelte missing');

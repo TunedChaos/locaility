@@ -135,6 +135,18 @@ impl GatewayError {
         }
     }
 
+    pub fn shard_node_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "shard_node_unavailable",
+            err_type: "server_error",
+            retry_after: None,
+            message: message.into(),
+            capacity: None,
+            cancel_reason: None,
+        }
+    }
+
     /// Issue #60: a permanent "the model can never fit this node" refusal.
     /// HTTP 413 with the capacity payload serialized into the error body so
     /// clients can see the memory math instead of a generic 502.

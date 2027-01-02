@@ -165,9 +165,21 @@ pub fn mark_failed_sharded_slot(
     state.scheduler.invalidate_slot(slot_name);
     let ctrl = state.controller.clone();
     let sname = slot_name.to_string();
+    let expected_session = super::orchestrator::try_active_session_id(&sname);
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let sdir = state.usage.state_dir().to_path_buf();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
-            ctrl.unload_or_reap(None, &sname).await;
+            if let Some(expected) = expected_session {
+                super::orchestrator::teardown_session_if_matches(&cfg, &sdir, &sname, &expected)
+                    .await;
+            } else {
+                ctrl.unload_or_reap(None, &sname).await;
+            }
         });
     }
     dropped_node
@@ -200,6 +212,7 @@ async fn probe_one_worker_rpc_status(
     let active = body.get("active").and_then(Value::as_bool).unwrap_or(false);
     let alive = body
         .get("pid_alive")
+        .or_else(|| body.get("alive"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let reported_sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
@@ -218,6 +231,7 @@ pub async fn probe_active_worker_rpc_sessions(
     scheduler: &Scheduler,
     health: &NodeHealth,
 ) {
+    super::distributed_exec::probe_active_experimental_sessions(cfg, scheduler, health).await;
     let sessions = super::orchestrator::snapshot_active_shards().await;
     if sessions.is_empty() {
         return;
@@ -225,9 +239,12 @@ pub async fn probe_active_worker_rpc_sessions(
     let coord_id = cfg.host_uuid();
     for (slot_name, session_id, state_dir, workers) in sessions {
         for (rname, rcfg) in &workers {
-            if let Err(reason) =
+            let probe_res = if health.is_node_down(rname) {
+                Err(format!("worker '{rname}' is marked down"))
+            } else {
                 probe_one_worker_rpc_status(&coord_id, &session_id, rname, rcfg).await
-            {
+            };
+            if let Err(reason) = probe_res {
                 record_shard_drop(&slot_name, rname, &reason);
                 if health.is_node_down(rname) {
                     scheduler.mark_node_down(rname);

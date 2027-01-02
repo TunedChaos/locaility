@@ -4,12 +4,14 @@
 	import { apiPost } from '$lib/api/client';
 	import NodeCard from '$lib/components/nodes/NodeCard.svelte';
 	import NodeWizardModal from '$lib/components/nodes/NodeWizardModal.svelte';
+	import ShardedModelsCard from '$lib/components/nodes/ShardedModelsCard.svelte';
 	import SlotsTable from '$lib/components/nodes/SlotsTable.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
 	import PageSectionsBar from '$lib/components/shell/PageSectionsBar.svelte';
 	import { gatewayStore } from '$lib/stores/gateway.svelte';
 	import type { WorkerNodeEntry } from '$lib/types/gateway';
 	import { PAGE_SECTIONS } from '$lib/utils/nav_catalog';
+	import { extractShardedModels } from '$lib/utils/sharding_helpers';
 	import { sortNodesPriority } from '$lib/utils/slot_order';
 
 	interface DiscoverResponse {
@@ -31,6 +33,15 @@
 	const host = $derived(gatewayStore.host);
 	const workers = $derived(sortNodesPriority(gatewayStore.nodes));
 	const hostVersion = $derived(host?.version ?? gatewayStore.health?.version ?? '');
+	const hasShardedModels = $derived(
+		extractShardedModels(gatewayStore.slots?.slots, gatewayStore.health, gatewayStore.nodes)
+			.length > 0
+	);
+	const nodeSections = $derived(
+		hasShardedModels
+			? PAGE_SECTIONS.nodes
+			: PAGE_SECTIONS.nodes.filter((s) => s.id !== 'sharded-models')
+	);
 
 	async function runDiscover(): Promise<void> {
 		if (discovering) return;
@@ -65,7 +76,7 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-4">
-	<PageSectionsBar sections={PAGE_SECTIONS.nodes} />
+	<PageSectionsBar sections={nodeSections} />
 
 	<CollapsibleCard
 		id="nodes"
@@ -149,6 +160,8 @@
 			{/if}
 		</div>
 	</CollapsibleCard>
+
+	<ShardedModelsCard />
 
 	<SlotsTable />
 

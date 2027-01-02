@@ -544,6 +544,9 @@ pub fn evaluate_node_drift(
         .filter(|p| !p.is_empty())
         .unwrap_or(&cap.info.profile);
     for slot in node_slots {
+        if slot.is_sharded() {
+            continue;
+        }
         let dev = if !slot.gpus.is_empty() && slot.device.is_none() {
             "gpu"
         } else {

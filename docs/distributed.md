@@ -3,15 +3,15 @@
 LocAIlity supports two complementary ways to scale across multiple GPUs and networked machines:
 
 - **Mode A (Scale-Out Multi-Slot / Multi-Node Pool)**: one coordinator gateway (the standalone Rust `locaility-gateway` multi-call binary driving backends and `locaility-node` directly) schedules slots across multiple GPUs on one host and/or multiple networked machines (`locaility-node`), routing requests to ready replicas with least-in-flight load balancing and optional replica scale-out (`max_replicas`).
-- **Mode B (Scale-Up Cross-Node Sharding)**: config hooks plus roadmap for splitting a single model that exceeds any single node's VRAM across multiple machines (`llama.cpp` RPC, `vLLM` + Ray, `SGLang` multi-node, `MLX` distributed).
+- **Mode B (Scale-Up Cross-Node Sharding)**: automated cross-node sharding for splitting a single model that exceeds any single node's VRAM across multiple machines via authenticated loopback `llama.cpp` RPC over a ChaCha20-Poly1305 AEAD tunnel on port `18770`, plus opt-in experimental `vLLM` + Ray and `SGLang` multi-node hooks (`--allow-experimental-distributed`) and `MLX` distributed config flags.
 
 ## 1. Mode A vs Mode B: When to Use Which
 
 | Goal | Mode | Interconnect needed | Status |
 |---|---|---|---|
 | Run 2-4+ models or 2-4 replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | PCIe / NVLink | Ready |
-| Pool GPUs on a workstation, Mac Studio, and GPU server over LAN / Tailscale | Mode A (`locaility-node`) | Gigabit Ethernet, Wi-Fi, Tailscale, WireGuard | Ready (experimental) |
-| Serve one 405B-671B model larger than any single machine's VRAM | Mode B (cross-node sharding) | Low-latency LAN / 10GbE / RoCE / InfiniBand | Config flags ready; multi-node orchestrator roadmap |
+| Pool GPUs on a workstation, Mac Studio, and GPU server over LAN / Tailscale | Mode A (`locaility-node`) | Gigabit Ethernet, Wi-Fi, Tailscale, WireGuard | Ready |
+| Serve one 70B-671B model larger than any single machine's VRAM | Mode B (cross-node sharding) | Low-latency LAN / 10GbE / RoCE / InfiniBand | Ready (CI-verified `llama.cpp` RPC; experimental `vLLM` + Ray / `SGLang`) |
 
 Why Mode A works well over ordinary LAN or WireGuard/Tailscale: **weights never cross the network during inference**. Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node's backend.
 
@@ -330,7 +330,7 @@ For models larger than any single node's VRAM, LocAIlity orchestrates cross-node
   - Models that fit any single-node Mode A slot always prefer Mode A (zero LAN tensor hops). Models too large for every single node automatically place onto `cluster-sharded`, evicting idle Mode A slots on participating `shard_nodes`, locking all participating nodes in `/control/config` while active, and enforcing scheduler mutual exclusion so Mode A and Mode B never double-book GPU memory.
   - On load, the coordinator starts remote `rpc-server` sessions via signed `POST /rpc/start` (with automatic `/rpc/stop` rollback if any worker rejects or reports `409 node_busy`), opens local loopback ChaCha20-Poly1305 tunnel forwarders, computes proportional `--tensor-split` weights (ordering remote RPC workers first and local GPUs last to match upstream `llama.cpp` device registration), and launches isolated `llama-server` with `GGML_RPC_NO_COMM=1` and `--split-mode layer`. By default, GPU hosts allocate shards from GPU VRAM only (`allow_cpu_shards: false`); CPU-only nodes or slots with `"allow_cpu_shards": true` may contribute system RAM.
 - **Authenticated loopback `rpc-server` + ChaCha20-Poly1305 tunnel (`locaility-node /rpc/*`)**:
-  - Upstream `rpc-server` has no authentication of its own, so `locaility-node` never binds `rpc-server` to a LAN interface. Instead, `POST /rpc/start` spawns `rpc-server -H 127.0.0.1 -p <ephemeral>` on worker loopback only after verifying Bearer auth, an HMAC-SHA256 request signature, a private LAN/WireGuard/Tailscale peer IP, a non-empty coordinator allowlist (`--allow-coordinator <UUID_OR_CIDR>` or `node.allowed_coordinators` in worker `config.json`, populated automatically during `locaility node add --ssh`), and the worker busy guard (`409 node_busy` when local slots/downloads are active, UPS is on battery, compilers or `node.protected_processes` are running, `app_guard` defers heavy jobs, CPU load is `>= 70%`, or usable VRAM/RAM after reserves is insufficient).
+  - Upstream `rpc-server` (`rpc-server`, `ggml-rpc-server`, or `llama-rpc-server`, auto-discovered on `PATH` and `~/.local/bin` or overridden via `node.rpc_server_bin`) has no authentication of its own, so `locaility-node` never binds `rpc-server` to a LAN interface. Instead, `POST /rpc/start` spawns `rpc-server -H 127.0.0.1 -p <ephemeral>` on worker loopback only after verifying Bearer auth, an HMAC-SHA256 request signature, a private LAN/WireGuard/Tailscale peer IP, a non-empty coordinator allowlist (`--allow-coordinator <UUID_OR_CIDR>` or `node.allowed_coordinators` in worker `config.json`, populated automatically during `locaility node add --ssh`), and the worker busy guard (`409 node_busy` when local slots/downloads are active, UPS is on battery, compilers or `node.protected_processes` are running, `app_guard` defers heavy jobs, CPU load is `>= 70%`, or usable VRAM/RAM after reserves is insufficient).
   - When usable disk after `resources.reserved_disk` is at least `1.15x` the requested shard size, `locaility-node` enables `rpc-server -c` (`LLAMA_CACHE=<state_dir>/cache/rpc`) so warm reloads reuse local tensor files instead of re-uploading multi-GiB weights across the LAN (`POST /control/models` `"action": "prune"` reclaims cached tensor files when idle).
   - Coordinator traffic upgrades over `GET /rpc/tunnel?session=<id>&conn=<n>` (`Upgrade: locaility-rpc-v1`) on port `18770`, pins `X-Locaility-Node-Id`, derives per-connection directional keys from the shared signing secret and nonces, and encrypts every frame (`<= 64 KiB`) in-band with pure-Rust RFC 8439 ChaCha20-Poly1305 AEAD plus `2s` `Ping`/`Pong` heartbeats (`6s` dead-peer timeout). Because raw HTTP/1.1 socket upgrades cannot traverse `https://` TLS-terminating reverse proxies, Mode B shard workers require direct LAN, WireGuard, or Tailscale `http://` URLs with `"allow_plaintext": true`.
 - **Shard health, fast teardown, bandit/energy attribution & lifecycle parity**:
@@ -340,6 +340,11 @@ For models larger than any single node's VRAM, LocAIlity orchestrates cross-node
   - `locaility plan` inspects active non-loopback LAN interface speed (`net_max_mbps`, `net_kind`) and offers an opt-in `pooled-sharded` layout whenever pooled GPU VRAM across `local` and enabled worker nodes exceeds every single node's VRAM budget, showing the per-node GiB/percentage split and warning on `< 2.5 Gbps` (`1GbE` or `Wi-Fi`) links compared to `10GbE+`.
   - `llm-find status` reports `pooled_vram_budget_gib` and `pooled_shard_nodes` when 2+ GPU nodes are configured; `llm-find need` and `llm-find get` dry-runs classify oversized models that fit pooled VRAM as `[FITS, fit=sharded]`; `llm-find fit` adds a `"node": "cluster-sharded"` matrix row with link-speed-adjusted `est_tok_s` and warnings; and `llm-find prune` (as well as worker `POST /control/models` `"action": "prune"`) reports and reclaims `<state_dir>/cache/rpc` cached tensor files when idle.
   - `locaility doctor` adds a deterministic `sharding_readiness` check validating sharded slot node references, direct `http://` + `allow_plaintext` AEAD tunnel compatibility (flagging unsupported `https://` reverse-proxy shard URLs), worker `node.allowed_coordinators` and `rpc-server` binary availability, and `1GbE` / `Wi-Fi` link-speed warnings.
+- **Experimental `vLLM` + Ray and `SGLang` multi-node orchestration (`--allow-experimental-distributed`)**:
+  - For safetensors models served by `vLLM` (`"distributed_executor_backend": "ray"`, `"pipeline_parallel_size": N`) or `SGLang` (`"runtime": "sglang"` across `shard_nodes`), LocAIlity provides opt-in experimental multi-node lifecycle management on `locaility-node` (`/distributed/{start,stop,status}`).
+  - Workers fail closed (`403 experimental_distributed_disabled`) unless explicitly started with `--allow-experimental-distributed` (or `"allow_experimental_distributed": true` in worker `node` config, guarded by `host_priv`), and enforce the same Bearer + HMAC-SHA256 signing, LAN-only IP, `allowed_coordinators`, and `node_busy` gates as Mode B RPC.
+  - Unlike `llama.cpp` RPC (where only the coordinator needs `.gguf` weights on disk), `vLLM` + Ray and `SGLang` require model weights on **every** participating node; preflight verifies weight presence across coordinator and all remote `shard_nodes` before startup, returning HTTP `422 weights_missing_on_worker` with `POST /admin/nodes/<worker>/stage` LAN staging instructions and rolling back any started ranks if a node is missing weights.
+  - Rank `1..N-1` `SGLang` workers and managed `Ray` head/worker processes carry `"experimental": true` status metadata and synchronize rank-drop teardown (`< 1s` leader + surviving worker stop and `503 shard_node_unavailable`) if any participating worker exits.
 - **Explicit runtime config hooks**:
   - **llama.cpp RPC (manual override)**: `"rpc_workers": ["127.0.0.1:50052"]` (plus optional `"tensor_split": "1,1"`) in `config.json`. Never bind manual `rpc-server` to `0.0.0.0` on untrusted networks.
   - **vLLM + Ray**: start a Ray cluster (`ray start --head` / `ray start --address=...`), then set `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2` on the slot/model.
@@ -485,9 +490,10 @@ For complex tasks with multiple non-conflicting subtasks (for example heavy codi
 
 ### Observability
 
-- `GET /admin/nodes` (same admin auth as `/admin/slots`) returns `{"host": ..., "nodes": [...]}`: a summary of the local gateway (role, state, version, URL, slots, slot allowance, models, admin auth, discovery mode) plus the health state of every configured remote node (name, url, version, state (`healthy` or `down`), consecutive failure count, last error, last success and check timestamps, the slots that live on each node), enriched with the routing metadata and discovery source label (`source`, `tags`, `weight`, `priority`, `enabled`; see section 4) and the non-secret security indicators (`transport`, `signed`, `identity_pinned`, `ca_verified`).
-- The dashboard has a Nodes card with a compact host summary strip and one row per remote worker (state, slot allowance, models, routing, security badges, url, recent health; docs/dashboard.md). It updates live (with a polling fallback) and has a Discover button that runs `POST /admin/nodes/discover`. A single-machine install with no remote nodes shows the host strip plus one muted "no remote nodes configured" line instead of a table.
-- The dashboard WebSocket snapshot carries `host` and `nodes` keys next to `slots`, `queue`, and `usage`, in the same shape as `GET /admin/nodes`.
+- **Leak-free public `GET /health` (`sharded_models`):** when any sharded slot is ready or loading, coordinator `GET /health` includes an additive `sharded_models` array (`{model, slot, state, runtime, experimental, total_layers, shards: [{node, layer_start, layer_end, share_pct, state}]}`) containing logical model/node aliases and layer ranges only (never URLs, IP addresses, ports, session IDs, or filesystem paths). Worker `locaility-node GET /health` reports `active_rpc_shards` (`usize`).
+- **`GET /admin/slots` and `GET /admin/nodes`:** authenticated `/admin/slots` enriches sharded slots (`execution_mode: "sharded"`, `sharded: true`, `shard_nodes`) with `shard_plan` (`slices` with `allocated_gib`, `layer_start`, `layer_end`, `cache_enabled`, and live `healthy`/`down` `state`, plus `link_speed_mbps`, `link_badge`, `link_warning`, and `experimental`). `GET /admin/nodes` (same admin auth as `/admin/slots`) returns `{"host": ..., "nodes": [...]}` enriched with routing metadata, non-secret security indicators (`transport`, `signed`, `identity_pinned`, `ca_verified`), and per-node `active_shards` summaries whenever a node holds layers of an active sharded model.
+- **Dashboard (`/dashboard/nodes`) and Terminal UI (`locaility tui`):** `/dashboard/nodes` mounts a `Cross-Node Sharded Models` card (`#card-sharded-models`) whenever sharded slots exist, rendering a proportional per-node layer split bar (`local: L0-47`, `worker-a: L48-63`), `1GbE` vs `10GbE+` link badges and latency warnings, worker `cached` chips, `experimental` badges for `vLLM`/`SGLang`, `node-active-shard` pills on participating `NodeCard`s, and `SHARDED` tier badges in `Configured Slots` (docs/dashboard.md). `locaility tui` (`[1:Slots & Queue]`) renders width-bounded `[SHARDED]` and `[SHARDED:EXP]` badges with per-node layer ranges.
+- The dashboard WebSocket snapshot (`/dashboard/ws`) carries `health.sharded_models`, `slots`, `host`, and `nodes` keys in the same shape as `GET /health`, `GET /admin/slots`, and `GET /admin/nodes`.
 
 ## 8. Testing Strategy
 
@@ -508,26 +514,25 @@ The Rust unit and integration test suites cover:
 - Node discovery, routing metadata, and node-view payloads (`gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/node_view.rs`, `gateway/src/node_view_tests.rs`, `gateway/src/sched_nodes.rs`, `gateway/src/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
 - Black-box HTTP, WebSocket, security, and standalone CLI suites (`gateway/tests/gateway_http.rs`, `gateway/tests/http_security.rs`, `gateway/tests/events_and_history.rs`, `gateway/tests/cli_and_version.rs`).
 
-### Tier 2: Local & Networked Multi-Host Verification Scripts (Skipped in CI)
+### Tier 2: Local & Networked Multi-Host Integration Suite (`gateway/tests/distributed_fleet.rs`)
 
-Two repeatable shell scripts live under `scripts/` and exit `77` (skipped) whenever their local model or remote node inputs are not configured (so CI skips them cleanly):
+The pure-Rust distributed integration test target (`gateway/tests/distributed_fleet.rs`) runs CI-safe static/file-discovery metadata and dead-peer failover tests automatically on every `cargo test`, and includes two live hardware/LAN tests that skip cleanly whenever their local model or remote node environment variables are unset:
 
-- **Single-machine loopback test (`scripts/distributed-local-test.sh`):** starts two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on spare loopback ports (`18981` to `18986`) and verifies scale-out across both slots, `/admin/nodes` metadata, and optional file discovery (`LOCAILITY_DIST_TEST_DISCOVERY=1`).
-- **Multi-host networked test (`scripts/distributed-network-test.sh`):** connects an isolated temporary coordinator (default port `18991`, overridable via `--port`) to two or more running `locaility-node` instances on separate machines supplied strictly through CLI flags (`--node NAME=URL`) or `LOCAILITY_TEST_NODES` (zero committed config or hardcoded network addresses). It verifies:
+- **Single-machine loopback GGUF test (`distributed_local_loopback_gguf_scaleout`):** set `LOCAILITY_DIST_TEST_MODEL=/path/to/small.gguf` and run `cargo test --test distributed_fleet -- --nocapture` to spawn two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on ephemeral loopback ports and verify live `llama.cpp` scale-out across both slots.
+- **Multi-host networked test (`distributed_network_multi_host_failover`):** set `LOCAILITY_TEST_NODES` to two or more running `locaility-node` instances on separate machines (zero committed config or hardcoded network addresses). It verifies:
   1. All configured remote nodes probe healthy in `GET /admin/nodes`.
   2. Concurrent `/v1/chat/completions` requests are served by more than one distinct node (checked via `X-LOCAILITY-Slot`).
-  3. Mid-run node dropout failover: with `--drop-node NAME --drop-cmd CMD` (and optional `--restore-cmd CMD`), knocks a worker offline mid-run, verifies `/admin/nodes` marks it `down`, confirms traffic fails over to surviving healthy node(s), and optionally verifies recovery. Without `--drop-cmd`, reloads an unreachable canary peer to confirm down-node isolation while healthy nodes continue serving.
+  3. Mid-run node dropout failover: with `LOCAILITY_TEST_DROP_NODE` and `LOCAILITY_TEST_DROP_CMD` (and optional `LOCAILITY_TEST_RESTORE_CMD`), knocks a worker offline mid-run, verifies `/admin/nodes` marks it `down`, confirms traffic fails over to surviving healthy node(s), and optionally verifies recovery. Without `LOCAILITY_TEST_DROP_CMD`, reloads an unreachable canary peer to confirm down-node isolation while healthy nodes continue serving.
 
 ```sh
-# Example against two remote workers over HTTPS (or WireGuard/Tailscale with --allow-plaintext):
+# Example against two remote workers over HTTPS (or WireGuard/Tailscale with LOCAILITY_TEST_ALLOW_PLAINTEXT=1):
 LOCAILITY_NODE_TOKEN="replace-with-cluster-secret" \
-  scripts/distributed-network-test.sh \
-    --node worker-a=https://gpu-a.example.com:18770 \
-    --node worker-b=https://gpu-b.example.com:18770 \
-    --model small \
-    --drop-node worker-a \
-    --drop-cmd "ssh gpu-a.example.com 'systemctl --user stop locaility-node'" \
-    --restore-cmd "ssh gpu-a.example.com 'systemctl --user start locaility-node'"
+LOCAILITY_TEST_NODES="worker-a=https://gpu-a.example.com:18770,worker-b=https://gpu-b.example.com:18770" \
+LOCAILITY_TEST_MODEL=small \
+LOCAILITY_TEST_DROP_NODE=worker-a \
+LOCAILITY_TEST_DROP_CMD="ssh gpu-a.example.com 'systemctl --user stop locaility-node'" \
+LOCAILITY_TEST_RESTORE_CMD="ssh gpu-a.example.com 'systemctl --user start locaility-node'" \
+  cargo test --test distributed_fleet distributed_network_multi_host_failover -- --nocapture
 ```
 
 ### Tier 3: Colleague Real-Hardware Playbook

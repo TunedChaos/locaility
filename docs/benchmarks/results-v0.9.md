@@ -78,7 +78,7 @@ Two local model tiers were measured back-to-back on the same two-node LAN setup 
 ```sh
 # Warm your configured model, run the 12-task deterministic suite, then unload:
 llm-use load <large-model>
-./scripts/bench-ab.sh \
+locaility bench ab \
   --mode local \
   --gateway-url http://127.0.0.1:18765 \
   --model <large-model> \
@@ -88,7 +88,7 @@ llm-use load <large-model>
 
 llm-use down
 llm-use load <small-model>
-./scripts/bench-ab.sh \
+locaility bench ab \
   --mode local \
   --gateway-url http://127.0.0.1:18765 \
   --model <small-model> \

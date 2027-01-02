@@ -151,6 +151,7 @@ pub(super) fn try_plan_creative_vlm_chain(
         harness: None,
         harness_mode: None,
         harness_cmd_hint: None,
+        critic_independence: None,
     }];
     let mut total_s = primary_swap + primary_gen;
 
@@ -172,6 +173,7 @@ pub(super) fn try_plan_creative_vlm_chain(
             harness: None,
             harness_mode: None,
             harness_cmd_hint: None,
+            critic_independence: None,
         });
     }
 
@@ -201,6 +203,7 @@ pub(super) fn try_plan_creative_vlm_chain(
         harness: None,
         harness_mode: None,
         harness_cmd_hint: None,
+        critic_independence: Some("vlm_modality_critic".to_string()),
     });
 
     let mut signals = base_signals.to_vec();
@@ -219,6 +222,7 @@ pub(super) fn try_plan_creative_vlm_chain(
             "multi-role creative chain ({}) with VLM viewport render critique",
             facet_info.primary_facet.as_str()
         ),
+        audit_trigger: Some("creative_vlm_render_critic".to_string()),
         routing_source: primary.routing_source,
         expected_cost_usd: primary.expected_cost_usd,
         cloud_bypass: primary.cloud_bypass,

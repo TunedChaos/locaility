@@ -176,7 +176,7 @@
 				<option value="">Auto placement</option>
 				{#each slots as s (s.uuid || s.name)}
 					<option value={s.name}
-						>{s.name}{s.uuid ? ` [${shortUuid(s.uuid)}]` : ''} ({s.node || 'local'})</option
+						>{s.name}{s.uuid ? ` [${shortUuid(s.uuid)}]` : ''} ({s.shard_nodes && s.shard_nodes.length > 0 ? s.shard_nodes.join('+') : s.node || 'local'})</option
 					>
 				{/each}
 			</select>
@@ -270,10 +270,23 @@
 												{s.runtime}
 											</span>
 										{/if}
+										{#if s.shard_plan?.experimental}
+											<span class="pill warn badge badge-xs border-warning/45 bg-warning/15 font-mono text-[10px] font-semibold text-warning">
+												experimental
+											</span>
+										{/if}
 									</div>
 								</td>
 								<td>
-									<NodeBadge node={s.node || 'local'} />
+									{#if s.shard_nodes && s.shard_nodes.length > 0}
+										<div class="flex min-w-0 flex-wrap items-center gap-1">
+											{#each s.shard_nodes as shardNode (shardNode)}
+												<NodeBadge node={shardNode} />
+											{/each}
+										</div>
+									{:else}
+										<NodeBadge node={s.node || 'local'} />
+									{/if}
 								</td>
 								<td>
 									<ModelCell alias={s.model} detail={s.model_detail} />

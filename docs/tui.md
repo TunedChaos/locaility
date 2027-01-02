@@ -19,7 +19,7 @@ When `--once` is passed or `stdout` is piped (not an interactive TTY), `locailit
 
 Press `1`, `2`, `3`, or `Tab` at any time to switch views:
 
-1. **`[1:Slots & Queue]`**: Live gateway `/health` status, active slot occupancy (`slot`, `model`, `state`, `in_flight`, `idle`), queued prompt depth, and local vs cloud token ROI summary.
+1. **`[1:Slots & Queue]`**: Live gateway `/health` status, active slot occupancy (`slot`, `model`, `state`, `in_flight`, `idle`, plus width-bounded `[SHARDED]` / `[SHARDED:EXP]` badges and per-node layer-range summaries on Mode B sharded slots), queued prompt depth, and local vs cloud token ROI summary.
 2. **`[2:Models & ROI]`**: Active **Default Model** (`Auto` finds the ideal model for each task at hand), weekly remote model challenger notice (when `<state_dir>/model_intel.json` is present), and all configured local models with tier and memory budgets.
 3. **`[3:Harnesses & Secrets]`**: Active **Default Harness** (`Auto` finds the ideal harness for each task at hand across all installed + wired pool members), third-party-informed uninstalled harness download recommendations, the 44-harness catalog ordered with **Installed** entries first followed by **Available to Install**, and write-only **Blind Secrets** (`secret_ref` names and backend kind only; values are never displayed).
 

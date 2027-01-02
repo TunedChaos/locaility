@@ -245,11 +245,11 @@ fn check_repo_enforces_zero_python_path_headers_and_strict_rust_only() {
     )
     .unwrap();
 
-    // Non-installer script outside dashboard/ fails --strict-rust-only.
+    // Non-installer script outside dashboard/ fails check-repo by default (no flag needed).
     fs::write(repo.path.join("scripts/extra.sh"), "#!/bin/sh\n").unwrap();
     run_git(&repo.path, &["add", "scripts/extra.sh"]);
-    let (code, out, err) = run_xtask(&repo.path, &["check-repo", "--strict-rust-only"]);
-    assert_eq!(code, 1);
+    let (code, out, err) = run_xtask(&repo.path, &["check-repo"]);
+    assert_eq!(code, 1, "expected default strict failure: {out}{err}");
     assert!(format!("{out}{err}").contains("scripts/extra.sh"));
 }
 

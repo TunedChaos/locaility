@@ -123,6 +123,13 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 		keywords: ['nodes', 'workers', 'fleet', 'topology', 'discover', 'provision']
 	},
 	{
+		id: 'sharded-models',
+		label: 'Cross-Node Sharded Models',
+		shortLabel: 'Sharded Models',
+		route: '/nodes',
+		keywords: ['sharded', 'sharding', 'layers', 'rpc', 'tensor-split', 'mode-b']
+	},
+	{
 		id: 'slots',
 		label: 'Configured Slots',
 		shortLabel: 'Slots',

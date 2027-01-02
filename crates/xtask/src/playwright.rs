@@ -284,14 +284,13 @@ pub fn run_playwright(root: &Path, args: &[String]) -> Result<(), (i32, String)>
         return Err((1, "playwright: sqlite3 seeding failed".into()));
     }
 
-    let script = if root
-        .join("dashboard/e2e/dashboard_playwright.mjs")
-        .is_file()
-    {
-        root.join("dashboard/e2e/dashboard_playwright.mjs")
-    } else {
-        root.join("tests/dashboard_playwright.mjs")
-    };
+    let script = root.join("dashboard/e2e/dashboard_playwright.mjs");
+    if !script.is_file() {
+        return Err((
+            1,
+            format!("playwright: ERROR: missing script at {}", script.display()),
+        ));
+    }
 
     let status = Command::new("node")
         .arg(&script)

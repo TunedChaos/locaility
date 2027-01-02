@@ -95,7 +95,7 @@ Optional keys live under `bench.speed` in `config.json`.
 
 - Model finder: `llm-find challengers` shows latest served/raw throughput with mode and date.
 - Dashboard: `GET /admin/bench/speed` feeds the Speed benchmarks card, showing `"measured YYYY-MM-DD"` badges or a visible `"Sample data"` banner when placeholders are active.
-- Screenshots: `scripts/capture-readme-screenshots.mjs` supports `--bench-results PATH`, `--state-dir PATH`, and `--sample` (visible `"Sample data"` fallback inside the generated PNGs).
+- Screenshots: `dashboard/scripts/capture-readme-screenshots.mjs` (`npm --prefix dashboard run screenshots`) supports `--bench-results PATH`, `--state-dir PATH`, and `--sample` (visible `"Sample data"` fallback inside the generated PNGs).
 - Published real-hardware results: see [docs/benchmarks/results-v0.10.md](benchmarks/results-v0.10.md) and the scrubbed JSON export [docs/benchmarks/speed-v0.10.8.json](benchmarks/speed-v0.10.8.json).
 
 ---

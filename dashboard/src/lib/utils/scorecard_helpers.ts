@@ -67,6 +67,7 @@ export interface FacetScorecardRow {
 	task_tier: string;
 	execution_mode?: string | null;
 	runtime?: string | null;
+	prior_source?: string | null;
 	alpha: number;
 	beta: number;
 	posterior_mean: number;
@@ -85,17 +86,29 @@ export interface FacetLeaderRow {
 	root_domain: string;
 	leader_model: string;
 	node_id: string;
+	nodes?: string[];
 	task_tier: string;
+	execution_mode?: string | null;
+	runtime?: string | null;
+	prior_source?: string | null;
 	alpha: number;
 	beta: number;
 	posterior_mean: number;
 	ewma_tok_s: number;
 	ewma_latency_ms: number;
+	ewma_wh?: number;
 	total_runs: number;
 	escalations: number;
 	escalation_rate: number;
 	high_escalation: boolean;
-	source: 'empirical' | 'warming' | 'community_prior' | 'configured_affinity' | string;
+	last_used_at?: string | null;
+	source:
+		| 'empirical'
+		| 'warming'
+		| 'community_prior'
+		| 'configured_affinity'
+		| 'worker_heartbeat'
+		| string;
 	covered_models: string[];
 	leader_modalities?: string[];
 }
@@ -332,6 +345,8 @@ export function facetLeaderSourceBadge(source?: string | null): {
 			return { label: 'empirical', tone: 'success' };
 		case 'warming':
 			return { label: 'warming', tone: 'info' };
+		case 'worker_heartbeat':
+			return { label: 'worker heartbeat', tone: 'info' };
 		case 'community_prior':
 			return { label: 'community prior', tone: 'info' };
 		case 'configured_affinity':
@@ -352,6 +367,39 @@ export function filterFacetLeaderRows(
 		if (bucket !== 'all' && facetDomainGroup(row.facet) !== bucket) return false;
 		if (src === 'empirical' && row.total_runs <= 0) return false;
 		if (src === 'configured' && row.total_runs > 0) return false;
+		return true;
+	});
+}
+
+export function filterFacetScorecardRows(
+	rows: readonly FacetScorecardRow[],
+	domainBucket = 'all',
+	nodeFilter = 'all',
+	leafOnly = true
+): FacetScorecardRow[] {
+	const bucket = (domainBucket || 'all').trim().toLowerCase();
+	const node = (nodeFilter || 'all').trim();
+	const ancestorSet = new Set<string>();
+	if (leafOnly) {
+		for (const row of rows) {
+			if ((row.total_runs ?? 0) <= 0) continue;
+			const parts = (row.facet || '').trim().split('/');
+			if (parts.length < 2) continue;
+			const armKey = `${row.node_id}\0${row.model_id}\0${row.execution_mode ?? ''}\0${row.runtime ?? ''}`;
+			let prefix = parts[0];
+			for (let i = 1; i < parts.length; i++) {
+				ancestorSet.add(`${armKey}\0${prefix}`);
+				prefix = `${prefix}/${parts[i]}`;
+			}
+		}
+	}
+	return rows.filter((row) => {
+		if (node && node !== 'all' && row.node_id !== node) return false;
+		if (bucket !== 'all' && facetDomainGroup(row.facet) !== bucket) return false;
+		if (leafOnly) {
+			const armKey = `${row.node_id}\0${row.model_id}\0${row.execution_mode ?? ''}\0${row.runtime ?? ''}`;
+			if (ancestorSet.has(`${armKey}\0${(row.facet || '').trim()}`)) return false;
+		}
 		return true;
 	});
 }

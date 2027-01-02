@@ -15,7 +15,17 @@ use serde_json::Value;
 use crate::kit;
 
 const MAX_STORED_SESSIONS: usize = 32;
+const MAX_AUDITED_TREES: usize = 32;
 pub(super) const GLOBAL_PICK_TTL_SECS: u64 = 1800;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditedTreeRecord {
+    pub fingerprint: String,
+    pub critic_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_model: Option<String>,
+    pub recorded_at: u64,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionState {
@@ -49,6 +59,8 @@ pub struct SessionState {
 pub(super) struct HookStore {
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionState>,
+    #[serde(default)]
+    pub audited_trees: BTreeMap<String, AuditedTreeRecord>,
     #[serde(default)]
     pub last_global_pick_at: u64,
     #[serde(default)]
@@ -96,6 +108,18 @@ pub(super) fn save_store(state_dir: &Path, store: &mut HookStore) {
             break;
         }
     }
+    while store.audited_trees.len() > MAX_AUDITED_TREES {
+        let oldest = store
+            .audited_trees
+            .iter()
+            .min_by_key(|(_, v)| v.recorded_at)
+            .map(|(k, _)| k.clone());
+        if let Some(k) = oldest {
+            store.audited_trees.remove(&k);
+        } else {
+            break;
+        }
+    }
     let _ = fs::create_dir_all(state_dir);
     let path = state_dir.join("hook-state.json");
     if let Ok(text) = serde_json::to_string_pretty(store) {
@@ -119,4 +143,95 @@ pub fn record_pick_consultation(state_dir: &Path, cloud_bypass: bool) {
         sess.updated_at = now;
     }
     save_store(state_dir, &mut store);
+}
+
+/// Return the most recently updated non-empty `active_model` across tracked hook sessions.
+pub fn latest_active_author_model(state_dir: &Path) -> Option<String> {
+    let store = load_store(state_dir);
+    store
+        .sessions
+        .values()
+        .filter_map(|s| {
+            let m = s.active_model.as_deref()?.trim();
+            (!m.is_empty()).then(|| (s.updated_at, m.to_string()))
+        })
+        .max_by_key(|(ts, _)| *ts)
+        .map(|(_, m)| m)
+}
+
+fn canonical_repo_key(repo_root: &Path) -> String {
+    let raw = fs::canonicalize(repo_root)
+        .unwrap_or_else(|_| repo_root.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    }
+}
+
+/// Look up a prior local critic audit matching `repo_root` and exact `fingerprint`.
+pub fn lookup_audited_tree(
+    state_dir: &Path,
+    repo_root: &Path,
+    fingerprint: &str,
+) -> Option<AuditedTreeRecord> {
+    if fingerprint.trim().is_empty() {
+        return None;
+    }
+    let store = load_store(state_dir);
+    let key = canonical_repo_key(repo_root);
+    store
+        .audited_trees
+        .get(&key)
+        .filter(|rec| rec.fingerprint == fingerprint)
+        .cloned()
+}
+
+/// Record that `critic_model` audited `repo_root` at exact code-tree `fingerprint`.
+pub fn record_critic_audit(
+    state_dir: &Path,
+    repo_root: &Path,
+    fingerprint: &str,
+    critic_model: &str,
+    author_model: Option<&str>,
+) {
+    if fingerprint.trim().is_empty() || critic_model.trim().is_empty() {
+        return;
+    }
+    let mut store = load_store(state_dir);
+    let key = canonical_repo_key(repo_root);
+    store.audited_trees.insert(
+        key,
+        AuditedTreeRecord {
+            fingerprint: fingerprint.trim().to_string(),
+            critic_model: critic_model.trim().to_string(),
+            author_model: author_model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            recorded_at: now_unix(),
+        },
+    );
+    save_store(state_dir, &mut store);
+}
+
+/// Best-effort helper: resolve `cwd`'s git toplevel + effective code-tree
+/// fingerprint and record that `critic_model` audited it.
+pub fn record_cwd_critic_audit(
+    state_dir: &Path,
+    cwd: &Path,
+    critic_model: &str,
+    author_model: Option<&str>,
+) {
+    let Some(repo_root) = crate::verify_receipt::resolve_git_toplevel(cwd) else {
+        return;
+    };
+    let Some(fp) = crate::verify_receipt::compute_repo_code_fingerprint(&repo_root) else {
+        return;
+    };
+    record_critic_audit(state_dir, &repo_root, &fp, critic_model, author_model);
 }

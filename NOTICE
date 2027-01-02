@@ -3,8 +3,8 @@ Copyright 2026 Tuned Chaos LLC
 
 License split:
 - AGPL-3.0-or-later: the code, meaning gateway/ (except gateway/README.md),
-  bin/, scripts/, packaging/, tests/, and .github/. The full license text is in LICENSE.
-- Apache-2.0: the rules and documentation, meaning rules/, docs/, profiles/,
+  crates/, dashboard/, scripts/, and .github/. The full license text is in LICENSE.
+- Apache-2.0: the rules and documentation, meaning rules/, docs/,
   README.md, INSTALL.md, STABILITY.md, SECURITY.md, COMMERCIAL-LICENSE.md,
   CONTRIBUTING.md, TRADEMARK.md, ATTRIBUTIONS.md, DISCLAIMER.md,
   THIRD_PARTY_NOTICES.md, and gateway/README.md. The full license text is in

@@ -89,28 +89,59 @@ fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {
+    #[link_name = "SystemFunction036"]
+    fn SystemFunction036(buffer: *mut u8, len: u32) -> u8;
+}
+
+#[cfg(windows)]
 fn fill_csprng_16b(buf: &mut [u8; 16]) -> Result<(), String> {
+    if unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0 {
+        return Ok(());
+    }
+    fill_csprng_16b_powershell_fallback(buf)
+}
+
+#[cfg(windows)]
+fn fill_csprng_16b_powershell_fallback(buf: &mut [u8; 16]) -> Result<(), String> {
     let script = "$b = New-Object byte[] 16; \
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); \
         ($b | ForEach-Object { $_.ToString(\"x2\") }) -join \"\"";
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|e| format!("cannot run powershell for random bytes: {e}"))?;
-    if !out.status.success() {
-        return Err("powershell random byte generation failed".to_string());
+    let candidates = [
+        "powershell.exe",
+        "powershell",
+        "pwsh.exe",
+        "pwsh",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ];
+    let mut last_err = String::new();
+    for prog in candidates {
+        match std::process::Command::new(prog)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let hb = text.trim().as_bytes();
+                if hb.len() == 32 {
+                    for (idx, slot) in buf.iter_mut().enumerate() {
+                        let hi =
+                            const_hex_nibble(hb[idx * 2]).ok_or("invalid random hex nibble")?;
+                        let lo =
+                            const_hex_nibble(hb[idx * 2 + 1]).ok_or("invalid random hex nibble")?;
+                        *slot = (hi << 4) | lo;
+                    }
+                    return Ok(());
+                }
+            }
+            Ok(out) => last_err = format!("status {}", out.status),
+            Err(e) => last_err = e.to_string(),
+        }
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let hb = text.trim().as_bytes();
-    if hb.len() != 32 {
-        return Err("powershell returned unexpected random byte length".to_string());
-    }
-    for (idx, slot) in buf.iter_mut().enumerate() {
-        let hi = const_hex_nibble(hb[idx * 2]).ok_or("invalid random hex nibble")?;
-        let lo = const_hex_nibble(hb[idx * 2 + 1]).ok_or("invalid random hex nibble")?;
-        *slot = (hi << 4) | lo;
-    }
-    Ok(())
+    Err(format!(
+        "cannot generate random bytes on Windows: {last_err}"
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]

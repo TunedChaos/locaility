@@ -60,6 +60,9 @@ impl Scheduler {
                     obj.insert("execution_mode".to_string(), json!(exec_mode));
                     obj.insert("runtime".to_string(), json!(runtime));
                 }
+                crate::sharding::view::enrich_slot_shard_plan_json(&mut val, |n| {
+                    st.down_nodes.contains(n) || st.disabled_nodes.contains(n)
+                });
                 if let Some(model) = s.model.as_deref() {
                     let ready_n = st
                         .slots

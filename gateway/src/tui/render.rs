@@ -107,13 +107,19 @@ fn render_slots_tab(out: &mut String, state: &TuiState, data: &TuiData, cols: us
                 let st = s.get("state").and_then(Value::as_str).unwrap_or("?");
                 let inf = s.get("in_flight").and_then(Value::as_i64).unwrap_or(0);
                 let idle = s.get("idle_for_s").and_then(Value::as_i64).unwrap_or(0);
+                let (shard_badge, shard_line) =
+                    crate::sharding::view::format_tui_shard_badge_and_line(s);
+                let badge_suffix = shard_badge.map(|b| format!(" {b}")).unwrap_or_default();
                 push_clipped(
                     out,
                     &format!(
-                        "{mark} {name:<12} [{short_id}] model={model:<20} state={st:<8} run={inf} idle={idle}s"
+                        "{mark} {name:<12} [{short_id}] model={model:<20} state={st:<8} run={inf} idle={idle}s{badge_suffix}"
                     ),
                     cols,
                 );
+                if let Some(sline) = shard_line {
+                    push_clipped(out, &sline, cols);
+                }
             }
         }
     } else {
