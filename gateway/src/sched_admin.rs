@@ -532,18 +532,6 @@ impl Scheduler {
 
 /// Load model into slot; the controller runs outside the lock. Any model
 /// previously held by the slot is unloaded first (a swap, spec 5.5).
-#[cfg(test)]
-pub(crate) async fn run_load(
-    inner: Arc<Inner>,
-    slot_idx: usize,
-    model: String,
-    spec: ModelSpec,
-    previous: Option<String>,
-    slot_name: String,
-) {
-    run_load_with_origin(inner, slot_idx, model, spec, previous, slot_name, true).await;
-}
-
 pub(crate) async fn run_load_with_origin(
     inner: Arc<Inner>,
     slot_idx: usize,

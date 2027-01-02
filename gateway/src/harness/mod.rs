@@ -5,11 +5,13 @@
 
 pub mod auto_select;
 pub mod bridge_advisor;
+pub mod bridge_verify;
 pub mod bridges;
 pub mod bridges_detect;
 mod cli;
 mod cli_bridges;
 mod cli_ext;
+mod cli_portability;
 pub mod custom;
 mod docs;
 mod docs_ext;

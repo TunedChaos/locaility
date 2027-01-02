@@ -67,6 +67,16 @@ pub fn definitions() -> Value {
                         "type": "boolean",
                         "description": "Preview companion bridge config edits without writing files (default: false)."
                     },
+                    "verify_bridge": {
+                        "type": "boolean",
+                        "description": "Enable or disable closed-loop headless companion bridge and local VLM render_critic verification (default: auto in hands-off auto mode)."
+                    },
+                    "max_verify_rounds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5,
+                        "description": "Maximum closed-loop headless bridge + VLM critic repair rounds (default: 3)."
+                    },
                     "install_prereqs": {
                         "type": "boolean",
                         "description": "Approve Stage 1 prerequisite runtime installation when starting an install (default: false)."

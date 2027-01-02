@@ -13,10 +13,11 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bandit_joint::rank_joint_arms;
+use crate::bandit_joint::rank_joint_arms_for_facet;
 use crate::bandit_rightsize::live_node_watts;
 use crate::cli_kit::load_config_json;
 use crate::config::Config;
+use crate::facets::extract::extract_prompt_facets;
 use crate::runtime;
 use crate::scorecard::fingerprint::{build_node_fingerprints, local_hardware_fingerprint};
 use crate::scorecard::harness_store::{record_harness_outcome, HarnessScorecardKey};
@@ -24,6 +25,10 @@ use crate::scorecard::store::open_readwrite;
 use crate::selector::{self, BanditContext, PickRequest, SlotSnapshot};
 
 use super::auto_select::{parse_auto_intent, resolve_auto_harness_pool, AutoHarnessIntent};
+use super::bridge_verify::{
+    run_closed_loop_if_applicable, snapshot_verifiable_files, BridgeVerifyMode,
+    BridgeVerifyRoundReport,
+};
 use super::prereqs::{augmented_user_path, current_home_dir};
 use super::{
     detect_binary, is_valid_auto_selector, load_harnesses, wire, HarnessEntry, WireStrategy,
@@ -42,6 +47,8 @@ pub struct RunHarnessOpts {
     pub task_id: Option<String>,
     pub dry_run: bool,
     pub rng_seed: Option<u64>,
+    pub verify_bridge: BridgeVerifyMode,
+    pub max_verify_rounds: Option<u32>,
     pub prompt: String,
 }
 
@@ -67,6 +74,8 @@ pub struct RunHarnessReport {
     pub stdout: String,
     pub stderr: String,
     pub attempts: Vec<HarnessAttemptSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_verification: Vec<BridgeVerifyRoundReport>,
 }
 
 fn tokenize_template(tpl: &str) -> Vec<String> {
@@ -291,6 +300,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
     let entries = load_harnesses(state_dir)?;
 
     let (target_tier, _) = selector::task_target_tier("code");
+    let facet_analysis = extract_prompt_facets(&opts.prompt, None, None);
 
     // Build ordered `(HarnessEntry, model_name, node_name)` attempt plan.
     let mut plan: Vec<(HarnessEntry, String, String)> = Vec::new();
@@ -312,7 +322,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
         let rng_seed = opts
             .rng_seed
             .or_else(|| opts.dry_run.then_some(0x5eed_cafe));
-        let ranked = rank_joint_arms(
+        let ranked = rank_joint_arms_for_facet(
             &parsed_cfg,
             &slots,
             &pool.eligible,
@@ -320,6 +330,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             intent,
             target_tier,
             Some("code"),
+            Some(&facet_analysis),
             opts.read_only,
             rng_seed,
         );
@@ -420,13 +431,21 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
                 exit_code: 0,
                 duration_ms: 0,
             }],
+            bridge_verification: Vec::new(),
         });
     }
 
     let default_fp = local_hardware_fingerprint(&parsed_cfg, &slots);
     let node_fps = build_node_fingerprints(&parsed_cfg, &slots, None);
     let aug_path = augmented_user_path(current_home_dir().as_deref());
+    let work_cwd = opts
+        .cwd
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let max_verify_rounds = opts.max_verify_rounds.unwrap_or(3).clamp(1, 5);
     let mut attempts = Vec::new();
+    let mut bridge_verification = Vec::new();
     let mut last_stdout = String::new();
     let mut last_stderr = String::new();
     let mut final_code = 1;
@@ -435,6 +454,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
     let mut chosen_n = plan[0].2.clone();
 
     for (entry, model, node) in plan {
+        let before_files = snapshot_verifiable_files(&work_cwd);
         let (exe, args, env_map) = build_argv_and_env(
             &entry,
             &model,
@@ -472,9 +492,8 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
         } else {
             cmd.output()
         };
-        let dur_ms = started.elapsed().as_millis() as u64;
 
-        let (code, stdout_s, stderr_s) = match out_res {
+        let (mut code, mut stdout_s, mut stderr_s) = match out_res {
             Ok(out) => (
                 out.status.code().unwrap_or(1),
                 String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -482,6 +501,31 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             ),
             Err(e) => (127, String::new(), format!("spawn error: {e}")),
         };
+
+        if code == 0 {
+            let verify_out = run_closed_loop_if_applicable(
+                state_dir,
+                &raw_cfg,
+                &parsed_cfg,
+                &entry,
+                &model,
+                &opts.prompt,
+                &work_cwd,
+                &before_files,
+                is_auto,
+                opts.read_only,
+                opts.verify_bridge,
+                max_verify_rounds,
+                opts.task_id.as_deref(),
+            );
+            stdout_s.push_str(&verify_out.extra_stdout);
+            stderr_s.push_str(&verify_out.extra_stderr);
+            if !verify_out.final_passed {
+                code = 1;
+            }
+            bridge_verification = verify_out.rounds;
+        }
+        let dur_ms = started.elapsed().as_millis() as u64;
 
         if let Ok(conn) = open_readwrite(state_dir) {
             let node_fp = node_fps
@@ -539,5 +583,6 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
         stdout: last_stdout,
         stderr: last_stderr,
         attempts,
+        bridge_verification,
     })
 }
