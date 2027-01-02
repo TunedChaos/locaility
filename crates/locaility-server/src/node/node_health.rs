@@ -468,6 +468,22 @@ pub fn spawn_with_usage(
                                         name,
                                         &cap,
                                     );
+                                    let sdir = usage
+                                        .as_ref()
+                                        .map(|u| u.state_dir().to_path_buf())
+                                        .or_else(|| {
+                                            cfg_snap.source_path.as_ref().and_then(|p| {
+                                                p.parent().map(std::path::Path::to_path_buf)
+                                            })
+                                        })
+                                        .unwrap_or_else(crate::resources::state_dir);
+                                    crate::lan::pairing::protocol_http::hydrate_paired_slots_from_capability(
+                                        &sdir,
+                                        &cfg,
+                                        &scheduler,
+                                        name,
+                                        &cap,
+                                    );
                                     scheduler.update_node_capability(name, cap);
                                 }
                                 Err(reason) => {

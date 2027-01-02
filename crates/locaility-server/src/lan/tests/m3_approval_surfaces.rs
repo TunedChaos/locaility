@@ -370,6 +370,39 @@ async fn real_locaility_node_router_serves_lan_aead_and_enforces_paired_worker_c
         .expect("signed lan:// /hardware probe against real locaility-node must succeed");
     assert!(!hw.info.os.is_empty());
 
+    // Worker booted AFTER admin approval: POST /admin/nodes/discover must hydrate
+    // reserve-honoring paired worker slots once live /hardware becomes reachable!
+    assert_eq!(
+        coord_state
+            .config
+            .read()
+            .unwrap()
+            .slots
+            .iter()
+            .filter(|s| s.node.as_deref() == Some("real-worker-01"))
+            .count(),
+        0
+    );
+    let disc_after_boot =
+        crate::admin::nodes_discover(State(coord_state.clone()), HeaderMap::new()).await;
+    assert_eq!(disc_after_boot.status(), 200);
+    assert!(
+        coord_state
+            .config
+            .read()
+            .unwrap()
+            .slots
+            .iter()
+            .any(|s| s.node.as_deref() == Some("real-worker-01")),
+        "paired worker slots must hydrate automatically once locaility-node comes online after approval"
+    );
+    assert!(
+        !crate::lan::pairing::store::load_approved_nodes(&dir_coord)["real-worker-01"]
+            .slots_json
+            .is_empty(),
+        "approved_nodes.json slots_json must persist hydrated slots"
+    );
+
     // Missing bearer token or wrong HMAC signing key over lan:// must be rejected (401) by real locaility-node!
     let mut no_auth_cfg = paired_node_cfg.clone();
     no_auth_cfg.token_env = "LOCAILITY_TEST_MISSING_BEARER_M3".to_string();
