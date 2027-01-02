@@ -619,3 +619,91 @@ fn worker_health_facet_summaries_round_trip_additively_and_preserve_coordinator_
     assert_eq!(saved.total_runs, 6);
     assert!((saved.ewma_tok_s - 84.0).abs() < 1e-6);
 }
+
+#[test]
+fn merge_remote_worker_facet_summaries_sets_initial_last_used_at_and_preserves_existing() {
+    use crate::scorecard::facet_store::{
+        get_facet_scorecard, merge_remote_worker_facet_summaries, FacetScorecardKey,
+    };
+    use crate::scorecard::FacetScorecardSummary;
+
+    let conn = Connection::open_in_memory().unwrap();
+    let incoming = vec![
+        FacetScorecardSummary {
+            facet: "audio/speech/stt".into(),
+            task_tier: Tier::Small,
+            model_id: "whisper-turbo".into(),
+            alpha: 6.5,
+            beta: 2.5,
+            mean_p_success: 0.722,
+            ewma_latency_ms: 4200.0,
+            ewma_tok_s: 12.0,
+            ewma_wh: 0.04,
+            total_runs: 4,
+        },
+        FacetScorecardSummary {
+            facet: "audio/speech/tts".into(),
+            task_tier: Tier::Small,
+            model_id: "piper-seed".into(),
+            alpha: 2.5,
+            beta: 2.5,
+            mean_p_success: 0.5,
+            ewma_latency_ms: 0.0,
+            ewma_tok_s: 0.0,
+            ewma_wh: 0.0,
+            total_runs: 0,
+        },
+    ];
+    let merged =
+        merge_remote_worker_facet_summaries(&conn, "worker-a", "fp_w1", &incoming).unwrap();
+    assert_eq!(merged, 2);
+
+    let stt_key = FacetScorecardKey::new(
+        "worker-a",
+        "fp_w1",
+        "whisper-turbo",
+        "audio/speech/stt",
+        Tier::Small,
+    );
+    let stt = get_facet_scorecard(&conn, &stt_key).unwrap().unwrap();
+    assert!(
+        stt.last_used_at.as_deref().is_some_and(|s| !s.is_empty()),
+        "initial remote facet summary insert with total_runs > 0 must populate last_used_at, got None"
+    );
+
+    let seed_key = FacetScorecardKey::new(
+        "worker-a",
+        "fp_w1",
+        "piper-seed",
+        "audio/speech/tts",
+        Tier::Small,
+    );
+    let seed = get_facet_scorecard(&conn, &seed_key).unwrap().unwrap();
+    assert_eq!(
+        seed.last_used_at, None,
+        "zero-run remote summary must leave last_used_at as None"
+    );
+
+    conn.execute(
+        "UPDATE facet_scorecards SET last_used_at = '2026-12-30T12:00:00Z'
+         WHERE node_id = 'worker-a' AND model_id = 'whisper-turbo'",
+        [],
+    )
+    .unwrap();
+    merge_remote_worker_facet_summaries(
+        &conn,
+        "worker-a",
+        "fp_w1",
+        &[FacetScorecardSummary {
+            total_runs: 5,
+            ..incoming[0].clone()
+        }],
+    )
+    .unwrap();
+    let stt_after = get_facet_scorecard(&conn, &stt_key).unwrap().unwrap();
+    assert_eq!(
+        stt_after.last_used_at.as_deref(),
+        Some("2026-12-30T12:00:00Z"),
+        "subsequent remote summary merge must preserve existing coordinator last_used_at"
+    );
+}

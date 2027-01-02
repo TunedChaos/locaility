@@ -11,6 +11,7 @@ pub mod auto_probe;
 pub mod auto_probe_facets;
 pub mod calibrate;
 pub mod calibrate_fleet;
+pub mod calibrate_record;
 pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
