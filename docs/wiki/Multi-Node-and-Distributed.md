@@ -4,7 +4,7 @@ LocAIlity scales in two independent directions. Pick the one that matches your g
 |---|---|---|
 | 2 to 4 models or replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | Experimental / community-verified ([#8](https://github.com/TunedChaos/locaility/issues/8)) |
 | Pool GPUs on a workstation plus LAN or Tailscale machines | Mode A (`locaility-node`) | Verified on real hardware |
-| Serve one model larger than any single machine VRAM | Mode B (cross-node sharding) | Config hooks ready; orchestrator on roadmap |
+| Serve one model larger than any single machine VRAM | Mode B (cross-node sharding) | Verified in CI (`llama.cpp` RPC); experimental (`vLLM` + Ray / `SGLang`) |
 
 The key insight for Mode A: **weights never cross the network during inference.** Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node backend. That is why ordinary LAN or an encrypted overlay link is enough.
 
@@ -114,15 +114,13 @@ locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20 \
 
 `--coordinator-event-url` overrides `gateway.coordinator_event_url` (which also works for the gateway itself, with its push key from `gateway.coordinator_signing_key_env`). The URL must be https or plaintext http on loopback; pass `--allow-plaintext` for a non-loopback coordinator or the worker exits with code 2. Pushes are HMAC-signed with the worker node signing key and verified at `POST /admin/nodes/events`, then re-emitted locally so `llm-use wait` and the `locaility_wait` MCP tool see worker events too. On `SIGTERM` or `SIGINT` a worker announces `node.draining` and waits a grace period so the coordinator can shed load first. Event transports and schema: see [[Events and Automation|Events-and-Automation]].
 
-## 7. Mode B: cross-node sharding config hooks
+## 7. Mode B: automated cross-node sharding and config hooks
 
-For one model too large for any single node:
+For one model larger than any single machine's VRAM, LocAIlity sets up and tears down cross-node `llama.cpp` RPC sharding automatically over the existing signed worker port (`18770`, zero extra router or firewall ports):
 
-- **llama.cpp RPC**: run `rpc-server --host 0.0.0.0 --port 50052` on workers, set `"rpc_workers": ["198.51.100.20:50052"]` and optional `"tensor_split": "1,1"`.
-- **vLLM plus Ray**: `ray start --head` / `ray start --address=...`, then `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2`.
-- **SGLang multi-node**: `"distributed": {"nnodes": 2, "node_rank": 0, "dist_init_addr": "198.51.100.10:5000"}` plus `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` in the node environment.
-
-Automatic SSH/Ray/RPC cluster bootstrap is a later milestone; Mode A is verified first.
+- **Sharded slot orchestration (`slots[].shard_nodes`)**: declare a pooled sharded slot (for example `"shard_nodes": ["local", "worker-a"]`, `"allow_cpu_shards": false`) alongside single-node Mode A slots, or select the `pooled-sharded` layout in `locaility plan` (which also reports per-node GiB splits and `1GbE` vs `10GbE+` link-speed warnings). Single-node models always prefer Mode A slots (zero LAN tensor hops), while oversized models (`[FITS, fit=sharded]` in `llm-find need/get/fit`) place onto the sharded slot with Mode A/B GPU mutual exclusion and multi-node `/control/config` locks.
+- **Loopback `rpc-server` + ChaCha20-Poly1305 AEAD tunnel**: upstream `rpc-server` has no built-in auth, so `locaility-node` never exposes it on a LAN interface. `POST /rpc/start` verifies Bearer + HMAC-SHA256 signatures, a private LAN/WireGuard/Tailscale peer IP, a non-empty coordinator allowlist (`--allow-coordinator <UUID_OR_CIDR>` or `node.allowed_coordinators`, populated automatically by `locaility node add --ssh`), and the `node_busy` guard (`409 node_busy`), then binds `rpc-server` strictly to `127.0.0.1` (enabling `rpc-server -c` local tensor caching when free disk after reserves permits) and tunnels frames over `GET /rpc/tunnel` (`Upgrade: locaility-rpc-v1`) using RFC 8439 ChaCha20-Poly1305 AEAD with `2s` heartbeats.
+- **Fast teardown, observability, and experimental runtimes**: if any shard worker drops mid-request, the coordinator terminates the sharded backend within `< 1s`, frees surviving workers back to Mode A, and returns HTTP `503` or an SSE error with `code: shard_node_unavailable` (no silent TCP hangs). Unauthenticated `GET /health` exposes leak-free `sharded_models` layer ranges (logical aliases only), while `/dashboard/nodes` (`Cross-Node Sharded Models`) and `locaility tui` (`[SHARDED]`) show per-node layer splits, `cached` indicators, and link warnings. For safetensors runtimes, `locaility-node --allow-experimental-distributed` enables opt-in experimental `vLLM` + Ray and `SGLang` rank `1..N-1` multi-node orchestration (`/distributed/{start,stop,status}` with all-node weight preflight returning `422 weights_missing_on_worker`), and manual `"rpc_workers"` / `"distributed_executor_backend": "ray"` / `"distributed"` config hooks remain supported.
 
 ## 8. Quick verification
 

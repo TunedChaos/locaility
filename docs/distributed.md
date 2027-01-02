@@ -3,15 +3,15 @@
 LocAIlity supports two complementary ways to scale across multiple GPUs and networked machines:
 
 - **Mode A (Scale-Out Multi-Slot / Multi-Node Pool)**: one coordinator gateway (the standalone Rust `locaility-gateway` multi-call binary driving backends and `locaility-node` directly) schedules slots across multiple GPUs on one host and/or multiple networked machines (`locaility-node`), routing requests to ready replicas with least-in-flight load balancing and optional replica scale-out (`max_replicas`).
-- **Mode B (Scale-Up Cross-Node Sharding)**: config hooks plus roadmap for splitting a single model that exceeds any single node's VRAM across multiple machines (`llama.cpp` RPC, `vLLM` + Ray, `SGLang` multi-node, `MLX` distributed).
+- **Mode B (Scale-Up Cross-Node Sharding)**: automated cross-node sharding for splitting a single model that exceeds any single node's VRAM across multiple machines via authenticated loopback `llama.cpp` RPC over a ChaCha20-Poly1305 AEAD tunnel on port `18770`, plus opt-in experimental `vLLM` + Ray and `SGLang` multi-node hooks (`--allow-experimental-distributed`) and `MLX` distributed config flags.
 
 ## 1. Mode A vs Mode B: When to Use Which
 
 | Goal | Mode | Interconnect needed | Status |
 |---|---|---|---|
 | Run 2-4+ models or 2-4 replicas concurrently across 2/3/4 GPUs on one box | Mode A (same-host slots) | PCIe / NVLink | Ready |
-| Pool GPUs on a workstation, Mac Studio, and GPU server over LAN / Tailscale | Mode A (`locaility-node`) | Gigabit Ethernet, Wi-Fi, Tailscale, WireGuard | Ready (experimental) |
-| Serve one 405B-671B model larger than any single machine's VRAM | Mode B (cross-node sharding) | Low-latency LAN / 10GbE / RoCE / InfiniBand | Config flags ready; multi-node orchestrator roadmap |
+| Pool GPUs on a workstation, Mac Studio, and GPU server over LAN / Tailscale | Mode A (`locaility-node`) | Gigabit Ethernet, Wi-Fi, Tailscale, WireGuard | Ready |
+| Serve one 70B-671B model larger than any single machine's VRAM | Mode B (cross-node sharding) | Low-latency LAN / 10GbE / RoCE / InfiniBand | Ready (CI-verified `llama.cpp` RPC; experimental `vLLM` + Ray / `SGLang`) |
 
 Why Mode A works well over ordinary LAN or WireGuard/Tailscale: **weights never cross the network during inference**. Each node loads models onto its own GPUs; only HTTP prompts and streamed tokens travel between the coordinator gateway and the node's backend.
 
@@ -490,9 +490,10 @@ For complex tasks with multiple non-conflicting subtasks (for example heavy codi
 
 ### Observability
 
-- `GET /admin/nodes` (same admin auth as `/admin/slots`) returns `{"host": ..., "nodes": [...]}`: a summary of the local gateway (role, state, version, URL, slots, slot allowance, models, admin auth, discovery mode) plus the health state of every configured remote node (name, url, version, state (`healthy` or `down`), consecutive failure count, last error, last success and check timestamps, the slots that live on each node), enriched with the routing metadata and discovery source label (`source`, `tags`, `weight`, `priority`, `enabled`; see section 4) and the non-secret security indicators (`transport`, `signed`, `identity_pinned`, `ca_verified`).
-- The dashboard has a Nodes card with a compact host summary strip and one row per remote worker (state, slot allowance, models, routing, security badges, url, recent health; docs/dashboard.md). It updates live (with a polling fallback) and has a Discover button that runs `POST /admin/nodes/discover`. A single-machine install with no remote nodes shows the host strip plus one muted "no remote nodes configured" line instead of a table.
-- The dashboard WebSocket snapshot carries `host` and `nodes` keys next to `slots`, `queue`, and `usage`, in the same shape as `GET /admin/nodes`.
+- **Leak-free public `GET /health` (`sharded_models`):** when any sharded slot is ready or loading, coordinator `GET /health` includes an additive `sharded_models` array (`{model, slot, state, runtime, experimental, total_layers, shards: [{node, layer_start, layer_end, share_pct, state}]}`) containing logical model/node aliases and layer ranges only (never URLs, IP addresses, ports, session IDs, or filesystem paths). Worker `locaility-node GET /health` reports `active_rpc_shards` (`usize`).
+- **`GET /admin/slots` and `GET /admin/nodes`:** authenticated `/admin/slots` enriches sharded slots (`execution_mode: "sharded"`, `sharded: true`, `shard_nodes`) with `shard_plan` (`slices` with `allocated_gib`, `layer_start`, `layer_end`, `cache_enabled`, and live `healthy`/`down` `state`, plus `link_speed_mbps`, `link_badge`, `link_warning`, and `experimental`). `GET /admin/nodes` (same admin auth as `/admin/slots`) returns `{"host": ..., "nodes": [...]}` enriched with routing metadata, non-secret security indicators (`transport`, `signed`, `identity_pinned`, `ca_verified`), and per-node `active_shards` summaries whenever a node holds layers of an active sharded model.
+- **Dashboard (`/dashboard/nodes`) and Terminal UI (`locaility tui`):** `/dashboard/nodes` mounts a `Cross-Node Sharded Models` card (`#card-sharded-models`) whenever sharded slots exist, rendering a proportional per-node layer split bar (`local: L0-47`, `worker-a: L48-63`), `1GbE` vs `10GbE+` link badges and latency warnings, worker `cached` chips, `experimental` badges for `vLLM`/`SGLang`, `node-active-shard` pills on participating `NodeCard`s, and `SHARDED` tier badges in `Configured Slots` (docs/dashboard.md). `locaility tui` (`[1:Slots & Queue]`) renders width-bounded `[SHARDED]` and `[SHARDED:EXP]` badges with per-node layer ranges.
+- The dashboard WebSocket snapshot (`/dashboard/ws`) carries `health.sharded_models`, `slots`, `host`, and `nodes` keys in the same shape as `GET /health`, `GET /admin/slots`, and `GET /admin/nodes`.
 
 ## 8. Testing Strategy
 

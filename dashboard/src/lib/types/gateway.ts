@@ -20,6 +20,63 @@ export type {
 
 export type HistoryRange = '1m' | '5m' | '15m' | '30m' | '1h' | '24h' | '7d' | '30d';
 
+export interface PublicShardedSlice {
+	node: string;
+	layer_start?: number | null;
+	layer_end?: number | null;
+	share_pct: number;
+	state: 'healthy' | 'down' | string;
+}
+
+export interface PublicShardedModelEntry {
+	model: string;
+	slot: string;
+	state: string;
+	runtime: string;
+	experimental?: boolean;
+	total_layers?: number | null;
+	shards: PublicShardedSlice[];
+}
+
+export interface ShardSliceEntry {
+	node: string;
+	device?: string;
+	is_remote?: boolean;
+	allocated_gib?: number;
+	usable_gib?: number;
+	share_pct: number;
+	layer_start?: number | null;
+	layer_end?: number | null;
+	layer_count?: number | null;
+	cache_enabled?: boolean;
+	state?: 'healthy' | 'down' | string;
+}
+
+export interface ShardPlanEntry {
+	session_id?: string;
+	runtime?: string;
+	experimental?: boolean;
+	pooled_usable_gib?: number;
+	required_gib?: number;
+	total_layers?: number | null;
+	link_speed_mbps?: number | null;
+	link_badge?: string | null;
+	link_warning?: string | null;
+	slices: ShardSliceEntry[];
+}
+
+export interface NodeActiveShardEntry {
+	slot: string;
+	model: string;
+	runtime?: string;
+	experimental?: boolean;
+	share_pct: number;
+	allocated_gib?: number;
+	layer_start?: number | null;
+	layer_end?: number | null;
+	cache_enabled?: boolean;
+}
+
 export interface HealthPayload {
 	status: string;
 	version: string;
@@ -28,6 +85,7 @@ export interface HealthPayload {
 	running: number;
 	idle_timeout_s: number;
 	nodes: number;
+	sharded_models?: PublicShardedModelEntry[];
 }
 
 export interface SlotEntry {
@@ -35,9 +93,12 @@ export interface SlotEntry {
 	uuid?: string | null;
 	node_uuid?: string | null;
 	node?: string;
-	device?: 'gpu' | 'hybrid' | 'cpu' | 'nvme' | string;
+	device?: 'gpu' | 'hybrid' | 'cpu' | 'nvme' | 'sharded' | string;
 	execution_mode?: string | null;
 	runtime?: string | null;
+	sharded?: boolean;
+	shard_nodes?: string[];
+	shard_plan?: ShardPlanEntry | null;
 	model: string | null;
 	model_detail?: string | null;
 	state: 'ready' | 'loading' | 'empty' | string;
@@ -204,6 +265,7 @@ export interface HostNodeSummary {
 	max_concurrency: number;
 	in_flight: number;
 	models: string[];
+	active_shards?: NodeActiveShardEntry[];
 	admin_auth?: boolean;
 	discovery_mode?: string | null;
 	hardware?: NodeHardware | null;
@@ -240,6 +302,8 @@ export interface WorkerNodeEntry {
 	max_concurrency: number;
 	in_flight: number;
 	models: string[];
+	active_shards?: NodeActiveShardEntry[];
+	active_rpc_shards?: number;
 	transport?: string;
 	signed?: boolean;
 	identity_pinned?: boolean;

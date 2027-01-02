@@ -162,6 +162,7 @@ fn int_field(body: &Value, key: &str) -> Option<i64> {
 }
 
 pub async fn health(State(state): State<AppState>) -> Response {
+    let sharded_models = crate::sharding::view::build_public_sharded_models(&state);
     let cfg = state.config.read().unwrap_or_else(|e| e.into_inner());
     let (queued, running) = state.scheduler.queued_and_running();
     json_response(
@@ -175,6 +176,7 @@ pub async fn health(State(state): State<AppState>) -> Response {
             "running": running,
             "idle_timeout_s": cfg.gateway.idle_timeout_s,
             "nodes": cfg.nodes.len(),
+            "sharded_models": sharded_models,
         }),
     )
 }
