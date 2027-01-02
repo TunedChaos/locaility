@@ -14,7 +14,7 @@ pub mod harness_match;
 pub mod install;
 pub(crate) mod probe;
 pub mod shell_split;
-mod state;
+pub(crate) mod state;
 pub mod verify_gate;
 
 use std::io::{self, IsTerminal, Read};

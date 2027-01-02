@@ -47,7 +47,7 @@ const USAGE: &str = "locaility: installer and helper commands for LocAIlity.
                                                 scrub and submit a community benchmark run
   locaility profile list|show|set|unset|calibrate|sync|contribute
                                                 inspect, override, calibrate, sync, and contribute model profiles
-  locaility review-packet [--base REF] [--out PATH] [--risk]
+  locaility review-packet [--base REF] [--out PATH] [--audit auto|always|off] [--no-audit] [--author-model MODEL] [--risk]
                                                 compact markdown review packet for the cloud pass
   locaility monitor around|events|status       crash forensics: samples and OOM events
   locaility energy [status|history] [--range R] [--json]
