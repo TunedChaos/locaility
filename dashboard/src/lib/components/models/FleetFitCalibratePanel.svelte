@@ -77,7 +77,8 @@
 		cells: CalibCell[];
 	}
 
-	const TIER_ORDER = ['gpu', 'hybrid', 'cpu', 'nvme'] as const;
+	const BASE_TIER_ORDER = ['gpu', 'hybrid', 'cpu', 'nvme'] as const;
+	const SHARDED_TIER_ORDER = ['gpu', 'sharded', 'hybrid', 'cpu', 'nvme'] as const;
 
 	let fit = $state<FitResponse | null>(null);
 	let calib = $state<CalibResponse | null>(null);
@@ -94,6 +95,11 @@
 
 	const catalog = $derived(fit?.curated_catalog ?? []);
 	const matrix = $derived(fit?.matrix ?? []);
+	const visibleTiers = $derived(
+		matrix.some((r) => r.tiers.some((t) => t.mode === 'sharded'))
+			? SHARDED_TIER_ORDER
+			: BASE_TIER_ORDER
+	);
 	const simdChips = $derived(summarizeCpuSimd(fit?.local_cpu_caps));
 	const storageChips = $derived(summarizeStorageVolumes(fit?.local_storage));
 	const calibCells = $derived(calib?.cells ?? []);
@@ -102,6 +108,12 @@
 
 	function tierFor(row: MatrixRow, mode: string): TierFit | undefined {
 		return row.tiers.find((t) => t.mode === mode);
+	}
+
+	function shardNodesLabel(cell?: TierFit): string | null {
+		const raw = cell?.preset?.shard_nodes;
+		if (!Array.isArray(raw) || raw.length === 0) return null;
+		return (raw as string[]).join(' + ');
 	}
 
 	function parsePositiveNumber(v: string): number | undefined {
@@ -285,7 +297,7 @@
 					<tr>
 						<th>node</th>
 						<th>model</th>
-						{#each TIER_ORDER as mode (mode)}
+						{#each visibleTiers as mode (mode)}
 							<th>{formatTierBadge(mode).label}</th>
 						{/each}
 					</tr>
@@ -293,13 +305,13 @@
 				<tbody>
 					{#if loading && matrix.length === 0}
 						<tr>
-							<td colspan="6" class="py-4 text-center text-base-content/60">
+							<td colspan={visibleTiers.length + 2} class="py-4 text-center text-base-content/60">
 								Evaluating 4-tier fleet fit...
 							</td>
 						</tr>
 					{:else if matrix.length === 0}
 						<tr>
-							<td colspan="6" class="py-4 text-center text-base-content/60">
+							<td colspan={visibleTiers.length + 2} class="py-4 text-center text-base-content/60">
 								{gatewayStore.authRequired
 									? 'Admin token required to inspect fleet fit matrix.'
 									: 'No configured or probed targets yet.'}
@@ -325,7 +337,7 @@
 										{row.storage_tier} ({Math.round(row.storage_read_mb_s)} MB/s)
 									</div>
 								</td>
-								{#each TIER_ORDER as mode (mode)}
+								{#each visibleTiers as mode (mode)}
 									<td class="min-w-[140px] align-top">
 										{#if tierFor(row, mode)}
 											<div class="flex min-w-0 flex-col gap-0.5">
@@ -344,6 +356,11 @@
 												<div class="font-mono text-[10px] text-base-content/65 tabular-nums">
 													V {tierFor(row, mode)?.vram_need_gib}G | R {tierFor(row, mode)?.ram_need_gib}G
 												</div>
+												{#if shardNodesLabel(tierFor(row, mode))}
+													<div class="font-mono text-[10px] text-primary [overflow-wrap:anywhere]">
+														nodes: {shardNodesLabel(tierFor(row, mode))}
+													</div>
+												{/if}
 												{#if tierFor(row, mode)?.fits}
 													<div class="font-mono text-[11px] font-medium text-accent tabular-nums">
 														~{tierFor(row, mode)?.est_tok_s} tok/s

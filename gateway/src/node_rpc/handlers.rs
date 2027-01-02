@@ -36,7 +36,7 @@ use crate::rpc_tunnel::protocol::{
 use crate::rpc_tunnel::server::{bridge_aead_tunnel, BridgeConfig};
 use crate::runtime::{pid_alive, stop_pid};
 
-fn effective_allowed_coordinators(state: &NodeState) -> Vec<String> {
+pub(super) fn effective_allowed_coordinators(state: &NodeState) -> Vec<String> {
     let mut out = state.rpc.cli_allowed_coordinators.clone();
     let val = read_worker_cfg_val(&state.config_path);
     for arr_opt in [

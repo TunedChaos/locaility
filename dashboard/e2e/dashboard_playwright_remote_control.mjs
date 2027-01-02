@@ -92,17 +92,30 @@ function buildRemoteControlFixtures(stateRef) {
         runtime: 'llama.cpp',
         threads: 8,
         gateway: { host: '127.0.0.1', port: 18765, idle_timeout_s: 900 },
+        slots: [
+          { name: 'slot1', node: 'local', role: 'general', device: 'gpu', memory_gib: 24, max_concurrency: 1, keep_warm: false },
+        ],
         energy: { enabled: true, cost_per_kwh: stateRef.localKwh, currency: 'USD', ups: { enabled: false } },
       },
       setup_options: [],
       setup_features: {},
       preferences: [],
-      field_tiers: { 'energy.cost_per_kwh': 'hot_reload', threads: 'execution_locked' },
+      field_tiers: { 'energy.cost_per_kwh': 'hot_reload', threads: 'execution_locked', slots: 'restart_required' },
       locks: [],
       staged: [],
       recent: [],
       restart_required: false,
       backups: [],
+      sharding_plan: {
+        coordinator_uuid: '00000000-0000-4000-8000-000000000701',
+        link_speed_mbps: 2500,
+        link_badge: '2.5GbE',
+        link_warning: null,
+        pooled_vram_gib: 40.0,
+        shard_nodes: ['local', 'worker-gpu'],
+        per_node_vram_gib: { local: 24.0, 'worker-gpu': 16.0 },
+        rpc_cache_bytes: 0,
+      },
     }),
     workerGpuState: () => ({
       node: 'worker-gpu',
@@ -136,6 +149,15 @@ function buildRemoteControlFixtures(stateRef) {
       ],
       allow_downloads: false,
       allow_remote_host_priv: false,
+      sharding: {
+        allowed_coordinators: stateRef.workerAllowedCoords,
+        allow_experimental_distributed: false,
+        rpc_server_available: true,
+        rpc_server_bin: 'ggml-rpc-server',
+        rpc_cache_bytes: 10485760,
+        active_rpc_shards: 0,
+        protected_processes: ['cargo', 'base-bot'],
+      },
     }),
   };
 }
@@ -164,8 +186,10 @@ export async function remoteControlSuite(browser, _sink, url, helpers) {
     localKwh: 0.14,
     workerKwh: 0.15,
     workerRestartRequired: true,
+    workerAllowedCoords: [],
     appliedPayloads: [],
     restartedViaSsh: 0,
+    authorizedShardingCalls: 0,
   };
   const fx = buildRemoteControlFixtures(stateRef);
   const multiSink = { pageerrors: [], consoleErrors: [], http5xx: [] };
@@ -186,6 +210,52 @@ export async function remoteControlSuite(browser, _sink, url, helpers) {
   await page.route('**/admin/control/state', (r) =>
     r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.localState()) }),
   );
+  await page.route('**/admin/control/config', async (route) => {
+    const req = JSON.parse(route.request().postData() || '{}');
+    const slots = req?.patch?.slots;
+    const changes = slots
+      ? [{ path: 'slots', before: fx.localState().config.slots, after: slots, tier: 'restart_required', locked_by: [] }]
+      : [];
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ dry_run: Boolean(req.dry_run), changes, blocking_locks: [], restart_needed: true }),
+    });
+  });
+  await page.route('**/admin/control/nodes', async (route) => {
+    const req = JSON.parse(route.request().postData() || '{}');
+    if (req.action === 'authorize_sharding') {
+      if (req.dry_run) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            dry_run: true,
+            action: 'authorize_sharding',
+            name: req.name,
+            coordinator_uuid: '00000000-0000-4000-8000-000000000701',
+            ssh_target: 'ops@198.51.100.20',
+          }),
+        });
+      } else {
+        stateRef.authorizedShardingCalls += 1;
+        stateRef.workerAllowedCoords = ['00000000-0000-4000-8000-000000000701'];
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            applied: true,
+            name: req.name,
+            coordinator_uuid: '00000000-0000-4000-8000-000000000701',
+            changed: true,
+          }),
+        });
+      }
+      return;
+    }
+    await route.continue();
+  });
   await page.route('**/admin/nodes/worker-gpu/control/state', (r) =>
     r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.workerGpuState()) }),
   );
@@ -259,6 +329,14 @@ export async function remoteControlSuite(browser, _sink, url, helpers) {
   await page.click('[data-testid="configure-node-worker-gpu"]');
   await page.waitForSelector('[data-testid="control-target-device"]', { timeout: 15000 });
   await page.waitForSelector('#card-ctrl-worker-slots', { timeout: 15000 });
+  assert(
+    (await page.locator('[data-testid="worker-sharding-rpc-pill"]').innerText()).includes('ggml-rpc-server'),
+    'worker sharding pill must report discovered ggml-rpc-server binary',
+  );
+  assert(
+    (await page.locator('[data-testid="worker-sharding-allowlist-pill"]').innerText()).includes('none (Mode B locked)'),
+    'worker sharding pill must warn when allowed_coordinators is empty',
+  );
 
   assert(page.url().includes('node=worker-gpu'), 'Configure Node must set ?node=worker-gpu: ' + page.url());
   assert(
@@ -291,6 +369,49 @@ export async function remoteControlSuite(browser, _sink, url, helpers) {
     null,
     { timeout: 10000 },
   );
+
+  // Mode B Coordinator Slots & Sharding builder + Authorize Sharding SSH flow
+  await page.click('#control-tab-models');
+  await page.waitForSelector('#card-ctrl-models-slots-sharding', { timeout: 10000 });
+  const shardingCardText = await page.locator('#card-ctrl-models-slots-sharding').innerText();
+  assert(
+    shardingCardText.includes('2.5GbE') && shardingCardText.includes('pooled VRAM: 40.0 GiB'),
+    'CoordinatorSlotsShardingCard must display LAN link badge and pooled VRAM: ' + shardingCardText,
+  );
+  await page.click('[data-testid="add-pooled-sharded-slot"]');
+  await page.waitForSelector('[data-testid="coord-slot-shard-config-1"]', { timeout: 10000 });
+  const newSlotText = await page.locator('[data-testid="coord-slot-row-1"]').innerText();
+  assert(
+    newSlotText.includes('SHARDED (2 nodes)') && newSlotText.includes('allow_cpu_shards'),
+    'newly drafted pooled sharded slot must render SHARDED badge and shard_nodes controls: ' + newSlotText,
+  );
+  await page.click('#control-open-diff');
+  const shardingDrawer = page.locator('[role="dialog"][aria-labelledby="diff-backup-drawer-title"]');
+  await shardingDrawer.waitFor({ state: 'visible', timeout: 10000 });
+  assert(
+    (await shardingDrawer.innerText()).includes('cluster-sharded'),
+    'dry-run diff preview must include drafted cluster-sharded slot',
+  );
+  await page.keyboard.press('Escape');
+  await shardingDrawer.waitFor({ state: 'hidden', timeout: 10000 });
+  await page.click('#control-discard');
+
+  await page.click('#control-tab-nodes');
+  await page.waitForSelector('[data-testid="authorize-sharding-worker-gpu"]', { timeout: 10000 });
+  await page.click('[data-testid="authorize-sharding-worker-gpu"]');
+  await page.locator('#card-ctrl-nodes-fleet button:has-text("Dry-Run Preview")').click();
+  await page.waitForFunction(
+    () => document.querySelector('#card-ctrl-nodes-fleet')?.innerText.includes('authorize_sharding'),
+    null,
+    { timeout: 10000 },
+  );
+  await page.locator('#card-ctrl-nodes-fleet button:has-text("Apply Now")').click();
+  await page.waitForFunction(
+    () => !document.querySelector('#card-ctrl-nodes-fleet')?.innerText.includes('Authorize coordinator UUID'),
+    null,
+    { timeout: 10000 },
+  );
+  assert(stateRef.authorizedShardingCalls === 1, 'expected 1 authorize_sharding apply POST');
 
   // Per-device draft isolation: edit local $/kWh, switch to worker-gpu, edit & apply worker-gpu $/kWh, verify local draft intact
   await page.click('#control-tab-energy');
@@ -342,6 +463,10 @@ export async function remoteControlSuite(browser, _sink, url, helpers) {
   await page.selectOption('[data-testid="control-target-device"]', 'worker-gpu');
   await page.click('#control-tab-models');
   await page.waitForSelector('#card-ctrl-worker-slots', { timeout: 10000 });
+  assert(
+    (await page.locator('[data-testid="worker-sharding-allowlist-pill"]').innerText()).includes('allowed_coordinators: 1'),
+    'worker sharding allowlist pill must reflect authorized coordinator UUID',
+  );
   for (const size of [{ width: 1440, height: 900 }, { width: 900, height: 800 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(size);
     await page.waitForTimeout(150);
