@@ -4,6 +4,7 @@
 //! injection with transcript scrubbing, `EphemeralSudo` agent blocking, and
 //! `PreToolUse` `force_ask` gating on `locaility_harness` `install_start`.
 
+#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -16,10 +17,14 @@ use super::super::pty_prompts::{classify_installer_prompt, InstallerPromptState}
 #[cfg(unix)]
 use super::{InstallSessionManager, SendInputReq, SessionStatus, StartSessionOpts};
 use crate::hooks::guards::needs_user_approval;
+#[cfg(unix)]
 use crate::kit::test_env::unique_temp_dir;
+#[cfg(unix)]
 use crate::secrets_store::{store_vault_entry_with_provider, KeyringProvider};
 
+#[cfg(unix)]
 struct LocalOnlyKeyring;
+#[cfg(unix)]
 impl KeyringProvider for LocalOnlyKeyring {
     fn tool_name(&self) -> Option<&str> {
         None
