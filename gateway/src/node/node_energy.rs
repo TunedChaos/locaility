@@ -10,7 +10,6 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::energy::{
@@ -20,28 +19,7 @@ use crate::events::EventFields;
 use crate::node::{reply, signature_guard, unauthorized, NodeState};
 use crate::runtime;
 
-/// Sanitized worker energy + UPS reading returned by `GET /energy` on
-/// `locaility-node` (zero serial numbers, file paths, or secrets).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct NodeEnergySnapshot {
-    pub ts: i64,
-    pub gpu_w: Option<f64>,
-    pub cpu_w: Option<f64>,
-    pub total_w: Option<f64>,
-    pub cpu_estimated: bool,
-    pub wall_w: Option<f64>,
-    pub host_wall_w: Option<f64>,
-    pub tare_w: Option<f64>,
-    pub ups_enabled: bool,
-    pub ups_provider: Option<String>,
-    pub ups_state: Option<String>,
-    pub battery_pct: Option<f64>,
-    pub load_pct: Option<f64>,
-    pub runtime_s: Option<u64>,
-    pub on_battery_active: bool,
-    pub block_reason: Option<String>,
-}
+pub use crate::energy::fleet::NodeEnergySnapshot;
 
 #[derive(Default)]
 struct Inner {

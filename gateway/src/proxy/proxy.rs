@@ -92,7 +92,7 @@ pub async fn proxy(
     };
     let mut model = target.model;
     let profile_report =
-        crate::profiles::apply::apply_for_state(&state, &headers, &path, &model, &mut body_json);
+        crate::admin_profiles::apply_for_state(&state, &headers, &path, &model, &mut body_json);
     if requested_model.as_deref() != Some(model.as_str())
         || secrets_redacted > 0
         || stripped > 0

@@ -24,14 +24,10 @@ mod cloud_profiles;
 mod cloud_providers;
 mod cloud_providers_alt;
 mod cloud_selftest;
-pub mod energy_window;
 #[cfg(test)]
 mod energy_window_tests;
 pub mod ladder;
-pub mod media_probe;
-pub mod media_probe_3d_video;
 mod promote;
-mod report;
 mod speed;
 pub mod speed_export;
 mod speed_parse;
@@ -39,16 +35,15 @@ mod speed_raw;
 mod speed_render;
 pub(crate) mod speed_safety;
 mod speed_served;
-pub mod speed_store;
-pub mod store;
-mod stream;
 pub mod submit;
 pub mod submit_scrub;
 pub mod submit_suites;
-mod suites;
-pub mod task_verify;
 pub mod trial;
-mod verify;
+
+pub use locaility_domain::bench::{
+    energy_window, media_probe, media_probe_3d_video, report, speed_store, store, stream, suites,
+    task_verify, verify,
+};
 
 use std::path::{Path, PathBuf};
 

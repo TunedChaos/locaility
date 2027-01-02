@@ -7,7 +7,10 @@
 mod adopt;
 pub(crate) mod builders;
 mod cpu_slot;
-pub(crate) mod engines;
+mod engines_argv;
+pub(crate) mod engines {
+    pub use super::engines_argv::*;
+}
 mod load;
 pub(crate) mod lora_media;
 pub(crate) mod piper_tts;

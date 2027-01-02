@@ -7,16 +7,19 @@
 
 pub(crate) mod admin;
 pub(crate) mod admin_bench;
+pub(crate) mod admin_energy;
 pub(crate) mod admin_licenses;
+pub(crate) mod admin_monitor;
 pub(crate) mod admin_node_models;
 pub(crate) mod admin_plan;
+pub(crate) mod admin_profiles;
 pub(crate) mod admin_queue;
+pub(crate) mod admin_scorecard_view;
+pub(crate) mod admin_scorecard_view_facets;
 pub(crate) mod admin_tasks;
 pub(crate) mod dashboard;
 pub(crate) mod dashboard_ws;
 pub(crate) mod history;
 pub(crate) mod history_routing;
 pub(crate) mod live;
-pub(crate) mod mode_display;
-pub(crate) mod model_display;
 pub(crate) mod openapi;

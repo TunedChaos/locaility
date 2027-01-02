@@ -78,7 +78,7 @@ pub(crate) async fn snapshot(state: &AppState, live: Value) -> String {
     let scorecards = host
         .get("scorecards")
         .cloned()
-        .unwrap_or_else(|| crate::scorecard::view::build_scorecards_snapshot(state));
+        .unwrap_or_else(|| crate::admin_scorecard_view::build_scorecards_snapshot(state));
     let mut snap_slots = state.scheduler.snapshot_slots();
     crate::model_display::attach_model_details(&mut snap_slots, &model_details);
     let sharded_models = crate::sharding::view::build_public_sharded_models(state);

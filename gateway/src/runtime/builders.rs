@@ -2,219 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Pure path, INI, argv, and GPU environment builders for native runtimes.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use crate::config::{Config, ModelSpec, SlotConfig};
 
 pub use locaility_core::fs_paths::{expand_home, hf_hub_dir};
-
-pub fn is_downloaded(model: &ModelSpec) -> bool {
-    if model.has_external_url() {
-        return true;
-    }
-    if model
-        .runtime
-        .as_deref()
-        .and_then(super::engines::canonical_runtime)
-        == Some(super::engines::RT_PIPER)
-    {
-        return super::piper_tts::probe_cached_piper_onnx_path(model).is_some();
-    }
-    if model
-        .runtime
-        .as_deref()
-        .and_then(super::engines::canonical_runtime)
-        == Some(super::engines::RT_TOOL_VENV)
-    {
-        return super::tool_media::is_tool_venv_downloaded(model);
-    }
-    let Some(src) = model.source.as_deref() else {
-        return false;
-    };
-    if !src.is_empty() && expand_home(src).exists() {
-        return true;
-    }
-    let repo = src.split(':').next().unwrap_or("");
-    if !repo.contains('/') {
-        return false;
-    }
-    hf_hub_dir()
-        .join(format!("models--{}", repo.replace('/', "--")))
-        .is_dir()
-}
-
-fn collect_snapshot_gguf_files(dir: &Path, out: &mut Vec<(String, u64)>, prefix: &str) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if ft.is_dir() {
-            if !name.eq_ignore_ascii_case("mtp") {
-                collect_snapshot_gguf_files(&path, out, &rel);
-            }
-            continue;
-        }
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.is_file() {
-            let lower = name.to_ascii_lowercase();
-            if lower.ends_with(".gguf")
-                && !lower.contains("mmproj")
-                && !lower.starts_with("mtp-")
-                && !lower.starts_with("dflash-")
-            {
-                out.push((rel, meta.len()));
-            }
-        }
-    }
-}
-
-fn is_safe_revision_segment(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && !s.contains('/')
-        && !s.contains('\\')
-        && !s.contains('\0')
-}
-
-pub(super) fn resolve_hf_snapshot_dir(model: &ModelSpec) -> Option<(PathBuf, Option<&str>)> {
-    let src = model.source.as_deref()?.trim();
-    let (repo, quant_opt) = match src.split_once(':') {
-        Some((r, q)) => (r.trim(), Some(q.trim()).filter(|s| !s.is_empty())),
-        None => (src, None),
-    };
-    if !repo.contains('/') {
-        return None;
-    }
-    let repo_dir = hf_hub_dir().join(format!("models--{}", repo.replace('/', "--")));
-    let snaps_dir = repo_dir.join("snapshots");
-    if !snaps_dir.is_dir() {
-        return None;
-    }
-    let pinned = model
-        .raw
-        .get("pinned_revision")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| is_safe_revision_segment(s))
-        .map(|rev| snaps_dir.join(rev))
-        .filter(|p| p.is_dir());
-    let ref_main = std::fs::read_to_string(repo_dir.join("refs").join("main"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| is_safe_revision_segment(s))
-        .map(|rev| snaps_dir.join(rev))
-        .filter(|p| p.is_dir());
-    let snap_dir = pinned.or(ref_main).or_else(|| {
-        std::fs::read_dir(&snaps_dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .max_by(|a, b| {
-                let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
-                let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
-                ma.cmp(&mb).then_with(|| a.cmp(b))
-            })
-    })?;
-    Some((snap_dir, quant_opt))
-}
-
-/// Probe the on-disk GGUF weight size in GiB for a local file or Hugging Face
-/// hub cached `org/repo[:quant]` model without double-counting multiple snapshot
-/// revisions or auxiliary `mmproj`/`mtp-` files.
-pub fn probe_cached_model_size_gib(model: &ModelSpec) -> Option<f64> {
-    let src = model.source.as_deref()?.trim();
-    if src.is_empty() {
-        return None;
-    }
-    let direct = expand_home(src);
-    if direct.is_file() {
-        let len = std::fs::metadata(&direct).ok()?.len();
-        return (len > 0).then(|| len as f64 / 1024.0_f64.powi(3));
-    }
-    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(model)?;
-    let mut files = Vec::new();
-    collect_snapshot_gguf_files(&snap_dir, &mut files, "");
-    if files.is_empty() {
-        return super::piper_tts::probe_cached_piper_onnx_size_gib(model);
-    }
-    let total_bytes: u64 = if let Some(q) = quant_opt {
-        let q_low = q.to_ascii_lowercase();
-        let matched: u64 = files
-            .iter()
-            .filter(|(rel, _)| rel.to_ascii_lowercase().contains(&q_low))
-            .map(|(_, len)| *len)
-            .sum();
-        if matched > 0 {
-            matched
-        } else {
-            files.iter().map(|(_, len)| *len).sum()
-        }
-    } else {
-        files.iter().map(|(_, len)| *len).sum()
-    };
-    (total_bytes > 0).then(|| total_bytes as f64 / 1024.0_f64.powi(3))
-}
-
-fn dir_has_mmproj_gguf(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.ends_with(".gguf") && name.contains("mmproj")
-        })
-    })
-}
-
-/// Resolve the primary cached `.gguf` weight path (first shard or single file)
-/// and whether an `mmproj*.gguf` vision projector exists alongside it on disk,
-/// without reading tensor weights.
-pub fn probe_cached_gguf_path(model: &ModelSpec) -> Option<(PathBuf, bool)> {
-    let src = model.source.as_deref()?.trim();
-    if src.is_empty() {
-        return None;
-    }
-    let direct = expand_home(src);
-    if direct.is_file()
-        && direct
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
-    {
-        let has_mmproj = direct.parent().is_some_and(dir_has_mmproj_gguf);
-        return Some((direct, has_mmproj));
-    }
-    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(model)?;
-    let mut files = Vec::new();
-    collect_snapshot_gguf_files(&snap_dir, &mut files, "");
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let chosen_rel = if let Some(q) = quant_opt {
-        let q_low = q.to_ascii_lowercase();
-        files
-            .iter()
-            .find(|(rel, _)| rel.to_ascii_lowercase().contains(&q_low))
-            .or_else(|| files.first())
-            .map(|(rel, _)| rel.as_str())?
-    } else {
-        files.first().map(|(rel, _)| rel.as_str())?
-    };
-    let has_mmproj = dir_has_mmproj_gguf(&snap_dir);
-    Some((snap_dir.join(chosen_rel), has_mmproj))
-}
+pub use locaility_domain::engines::{
+    is_downloaded, probe_cached_gguf_path, probe_cached_model_size_gib, resolve_hf_snapshot_dir,
+    slots_or_default,
+};
 
 fn fmt_ini_value(val: &Value) -> String {
     match val {
@@ -233,14 +31,6 @@ fn value_as_list(val: &Value) -> String {
             .collect::<Vec<_>>()
             .join(","),
         other => fmt_ini_value(other),
-    }
-}
-
-pub fn slots_or_default(cfg: &Config) -> Vec<SlotConfig> {
-    if cfg.slots.is_empty() {
-        vec![SlotConfig::default()]
-    } else {
-        cfg.slots.clone()
     }
 }
 

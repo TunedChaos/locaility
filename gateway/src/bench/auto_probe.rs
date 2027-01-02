@@ -101,12 +101,7 @@ pub fn note_probe(summary: AutoProbeSummary) {
     }
 }
 
-pub fn is_quiet_hours_now(state_dir: &Path) -> bool {
-    let window = crate::setup::enforce::pref_str(state_dir, "quiet_hours");
-    let now_s = now_epoch_s();
-    let minute_of_day = ((now_s % 86_400) / 60) as u32;
-    crate::setup::enforce::in_window(&window, minute_of_day)
-}
+pub use crate::bench::verify::is_quiet_hours_now;
 
 /// True when any slot snapshot is currently loading or unloading weights,
 /// during which background idle micro-probes must yield.

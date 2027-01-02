@@ -28,13 +28,14 @@ use tokio::sync::Mutex;
 
 use super::builders::{expand_home, hf_hub_dir, resolve_hf_snapshot_dir};
 use crate::config::{Config, ModelSpec};
-pub(crate) use worker::create_atomic_0700_scratch_dir;
+pub use locaility_domain::engines::engines::RT_TOOL_VENV;
+pub use locaility_domain::engines::is_tool_venv_downloaded;
+pub use worker::create_atomic_0700_scratch_dir;
 use worker::{
     detect_safe_image_ext, parse_multipart_media_input, tokenize_run_template, ParsedMediaInput,
     ScratchMediaDir, WarmMediaWorker,
 };
 
-pub const RT_TOOL_VENV: &str = "tool_venv";
 const MAX_TOOL_MEDIA_BODY_BYTES: usize = 32 * 1024 * 1024;
 const TOOL_MEDIA_TIMEOUT_S: u64 = 300;
 
@@ -52,31 +53,6 @@ pub struct ToolMediaServeArgs {
 struct ToolMediaState {
     args: ToolMediaServeArgs,
     warm_worker: Mutex<Option<WarmMediaWorker>>,
-}
-
-pub fn is_tool_venv_downloaded(model: &ModelSpec) -> bool {
-    if let Some(venv_raw) = model.preset.get("venv").and_then(Value::as_str) {
-        let trimmed = venv_raw.trim();
-        if !trimmed.is_empty() && !expand_home(trimmed).is_dir() {
-            return false;
-        }
-    }
-    let Some(src) = model
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return true;
-    };
-    if expand_home(src).exists() {
-        return true;
-    }
-    let repo = src.split(':').next().unwrap_or("");
-    repo.contains('/')
-        && hf_hub_dir()
-            .join(format!("models--{}", repo.replace('/', "--")))
-            .is_dir()
 }
 
 fn resolve_tool_model_dir(spec: &ModelSpec, storage_dir: Option<&Path>) -> PathBuf {

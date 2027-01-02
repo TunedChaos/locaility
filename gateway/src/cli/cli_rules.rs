@@ -365,3 +365,7 @@ pub(crate) fn write_rules_list_with_roles(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cli_rules_audit_tests.rs"]
+mod rules_audit_tests;

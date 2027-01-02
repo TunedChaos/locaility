@@ -20,7 +20,6 @@ use serde_json::{json, Value};
 use crate::clock;
 use crate::state::AppState;
 
-pub const SCHEMA_VERSION: i64 = 2;
 const SAMPLE_EVERY: Duration = Duration::from_secs(10);
 const KEEP_DAYS: i64 = 31;
 /// At most this many points per series, so 30d stays light.
@@ -38,89 +37,8 @@ pub const RANGES: &[(&str, i64, i64)] = &[
     ("30d", 2_592_000, 21_600),
 ];
 
-fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
-    conn.prepare(&format!("PRAGMA table_info({table})"))
-        .and_then(|mut st| {
-            let names: Vec<String> = st
-                .query_map([], |r| r.get::<_, String>(1))?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(names.iter().any(|n| n == column))
-        })
-        .unwrap_or(false)
-}
-
-/// Apply the additive migration. Safe to run on every start.
-pub fn migrate(conn: &Connection) -> Result<(), String> {
-    for (col, ty) in [
-        ("ttft_ms", "INTEGER"),
-        ("rounds", "INTEGER"),
-        ("task_id", "TEXT"),
-        ("clean_first_pass", "INTEGER"),
-        ("cached_prompt_tokens", "INTEGER"),
-        ("is_retry", "INTEGER"),
-    ] {
-        if !has_column(conn, "usage", col) {
-            conn.execute(&format!("ALTER TABLE usage ADD COLUMN {col} {ty}"), [])
-                .map_err(|e| format!("migration add usage.{col}: {e}"))?;
-        }
-    }
-    let _ = conn.execute(
-        "CREATE INDEX IF NOT EXISTS usage_task ON usage (task_id)",
-        [],
-    );
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS resource_samples (
-  ts INTEGER PRIMARY KEY,
-  queue_depth INTEGER NOT NULL DEFAULT 0,
-  in_flight INTEGER NOT NULL DEFAULT 0,
-  ram_total_gib REAL, ram_avail_gib REAL,
-  vram_total_gib REAL, vram_free_gib REAL,
-  cpu_pct REAL
-);
-CREATE TABLE IF NOT EXISTS effort_events (
-  id INTEGER PRIMARY KEY,
-  ts TEXT NOT NULL,
-  task_id TEXT,
-  agent TEXT,
-  rounds INTEGER,
-  clean_first_pass INTEGER,
-  tokens INTEGER,
-  wall_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS effort_ts ON effort_events (ts);",
-    )
-    .map_err(|e| format!("migration tables: {e}"))?;
-    // Cloud-side usage metering (issue #18 / #56). CREATE TABLE IF NOT EXISTS keeps
-    // this additive and idempotent, like the tables above; no version bump.
-    conn.execute_batch(crate::usage::CLOUD_USAGE_DDL)
-        .map_err(|e| format!("migration cloud_usage: {e}"))?;
-    if !has_column(conn, "cloud_usage", "escalation") {
-        conn.execute(
-            "ALTER TABLE cloud_usage ADD COLUMN escalation INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .map_err(|e| format!("migration add cloud_usage.escalation: {e}"))?;
-    }
-    let current: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if current < SCHEMA_VERSION {
-        conn.execute("DELETE FROM schema_version", [])
-            .and_then(|_| {
-                conn.execute(
-                    "INSERT INTO schema_version (version) VALUES (?)",
-                    params![SCHEMA_VERSION],
-                )
-            })
-            .map_err(|e| format!("migration version: {e}"))?;
-    }
-    Ok(())
-}
+#[cfg(test)]
+pub use crate::schema::{has_column, migrate_history_tables as migrate};
 
 fn now_epoch() -> i64 {
     std::time::SystemTime::now()

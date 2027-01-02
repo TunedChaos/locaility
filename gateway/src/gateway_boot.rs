@@ -9,9 +9,9 @@ use std::sync::{Arc, RwLock};
 
 use crate::cli_entry::default_state_dir;
 use crate::{
-    admin, config, controller, db_maint, energy, events, hardware, hardware_caps, history, lb,
-    monitor, node_auth, node_discovery, node_health, queue_store, reaper, router, scheduler, setup,
-    state, task_holds, usage,
+    admin, config, controller, events, hardware, hardware_caps, history, lb, node_auth,
+    node_discovery, node_health, queue_store, reaper, router, scheduler, setup, state, task_holds,
+    usage,
 };
 
 pub(crate) const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT] [--allow-insecure-lan]
@@ -341,9 +341,9 @@ pub(crate) async fn run_gateway(args_vec: Vec<String>) {
         None
     };
     history::spawn_sampler(app_state.clone());
-    monitor::spawn_sampler(app_state.clone());
-    energy::spawn_sampler(app_state.clone());
-    db_maint::spawn_maintenance_loop(app_state.clone());
+    crate::admin_monitor::spawn_sampler(app_state.clone());
+    crate::admin_energy::spawn_sampler(app_state.clone());
+    spawn_db_maintenance_loop(app_state.clone());
     let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
     let (webhook_dispatcher, event_socket_path, event_socket_task) =
         spawn_event_fanout(&app_state, &state_dir);
@@ -401,4 +401,30 @@ pub(crate) async fn run_gateway(args_vec: Vec<String>) {
         let _ = std::fs::remove_file(p);
     });
     sighup_task.abort();
+}
+
+fn spawn_db_maintenance_loop(state: state::AppState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        loop {
+            let storage_cfg = state
+                .config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .storage
+                .clone();
+            let usage = state.usage.clone();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let _ = tokio::task::spawn_blocking(move || {
+                let handle = usage.conn_handle();
+                let conn = handle.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = crate::db_maint::run_maintenance_pass(&conn, &storage_cfg, now, false);
+            })
+            .await;
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
 }

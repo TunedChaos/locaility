@@ -22,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-use super::builders::{expand_home, resolve_hf_snapshot_dir};
+use super::builders::expand_home;
 use crate::config::{Config, ModelSpec};
 
 pub const RT_PIPER: &str = "piper";
@@ -53,69 +53,9 @@ pub fn speed_to_length_scale(speed: Option<f64>) -> Result<f64, String> {
     Ok(1.0 / s)
 }
 
-fn collect_snapshot_onnx_files(dir: &Path, out: &mut Vec<(String, PathBuf, u64)>, prefix: &str) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if ft.is_dir() {
-            collect_snapshot_onnx_files(&path, out, &rel);
-            continue;
-        }
-        if let Ok(meta) = fs::metadata(&path) {
-            if meta.is_file() && name.to_ascii_lowercase().ends_with(".onnx") {
-                out.push((rel, path, meta.len()));
-            }
-        }
-    }
-}
-
-/// Locate a cached `.onnx` voice weight file inside an HF snapshot directory
-/// (including nested paths such as `en/en_US/lessac/medium/en_US-lessac-medium.onnx`).
-pub fn probe_cached_piper_onnx_path(spec: &ModelSpec) -> Option<PathBuf> {
-    let src = spec.source.as_deref()?.trim();
-    if src.is_empty() {
-        return None;
-    }
-    let direct = expand_home(src);
-    if direct.is_file() && src.to_ascii_lowercase().ends_with(".onnx") {
-        let cfg_json = PathBuf::from(format!("{}.json", direct.display()));
-        return cfg_json.is_file().then_some(direct);
-    }
-    let (snap_dir, quant_opt) = resolve_hf_snapshot_dir(spec)?;
-    let mut files = Vec::new();
-    collect_snapshot_onnx_files(&snap_dir, &mut files, "");
-    files.retain(|(_, p, _)| PathBuf::from(format!("{}.json", p.display())).is_file());
-    if files.is_empty() {
-        return None;
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    if let Some(q) = quant_opt {
-        let q_low = q.to_ascii_lowercase();
-        return files
-            .into_iter()
-            .find(|(rel, _, _)| rel.to_ascii_lowercase().contains(&q_low))
-            .map(|(_, p, _)| p);
-    }
-    files.into_iter().next().map(|(_, p, _)| p)
-}
-
-/// Probe on-disk `.onnx` voice size in GiB for reserve-gate accounting.
-pub fn probe_cached_piper_onnx_size_gib(spec: &ModelSpec) -> Option<f64> {
-    let path = probe_cached_piper_onnx_path(spec)?;
-    let len = fs::metadata(path).ok()?.len();
-    (len > 0).then(|| len as f64 / 1024.0_f64.powi(3))
-}
+#[cfg(test)]
+pub use locaility_domain::engines::probe_cached_piper_onnx_size_gib;
+pub use locaility_domain::engines::probe_cached_piper_onnx_path;
 
 fn resolve_piper_model_path(spec: &ModelSpec, storage_dir: Option<&Path>) -> String {
     let raw = spec.source.as_deref().unwrap_or("").trim();

@@ -11,8 +11,7 @@ use serde_json::Value;
 use super::builders::{expand_home, probe_cached_gguf_path, resolve_hf_snapshot_dir};
 use crate::config::{Config, ModelSpec};
 
-pub const RT_SDCPP: &str = "sdcpp";
-pub const RT_WHISPERCPP: &str = "whispercpp";
+use locaility_domain::engines::engines::RT_WHISPERCPP;
 
 /// Resolved `(base_is_local, base_source, adapter_path, lora_scale)` when a
 /// [`ModelSpec`] mounts a specialist LoRA adapter onto a base model via `adapter_of`.
@@ -255,72 +254,10 @@ pub fn resolve_vllm_source_and_lora_args(
 /// to a configured base model and `spec.memory_gib` only reflects the small
 /// adapter delta (`< 50%` of the base model's footprint), combine `base + adapter`
 /// so a specialist LoRA for a 30B base model is never placed onto an undersized slot.
-pub fn effective_model_slot_memory_gib(cfg: &Config, spec: &ModelSpec) -> f64 {
-    let own = spec.memory_gib.max(0.0);
-    let Some(base_ref) = spec
-        .adapter_of
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return own;
-    };
-    let Some(base_spec) = cfg.models.get(base_ref) else {
-        return own;
-    };
-    let base_mem = base_spec
-        .memory_gib
-        .max(base_spec.size_gib.unwrap_or(0.0))
-        .max(0.0);
-    if base_mem <= 0.0 {
-        return own;
-    }
-    if own <= 0.0 {
-        base_mem + 0.35
-    } else if own < base_mem * 0.5 {
-        base_mem + own
-    } else {
-        own
-    }
-}
-
-/// True when `slot_loaded_model` is already running either `spec`'s exact
-/// `adapter_of` base model or a sibling LoRA sharing the same `adapter_of` base.
-pub fn is_hot_lora_sibling_on_slot(
-    cfg: &Config,
-    spec: &ModelSpec,
-    slot_loaded_model: Option<&str>,
-) -> bool {
-    let Some(loaded) = slot_loaded_model.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let Some(want_base) = spec
-        .adapter_of
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return false;
-    };
-    if loaded == want_base {
-        return true;
-    }
-    cfg.models
-        .get(loaded)
-        .and_then(|other| other.adapter_of.as_deref())
-        .map(str::trim)
-        .is_some_and(|other_base| other_base == want_base)
-}
-
-/// Fast swap time estimate (seconds) when hot-attaching a LoRA onto a warm base slot.
-pub fn hot_lora_swap_s(spec: &ModelSpec) -> f64 {
-    let adapter_gib = spec
-        .size_gib
-        .or(Some(spec.memory_gib))
-        .unwrap_or(0.35)
-        .clamp(0.15, 2.5);
-    (0.15 + adapter_gib * 0.35).clamp(0.20, 1.50)
-}
+#[allow(unused_imports)]
+pub use locaility_domain::engines::lora_media::{
+    effective_model_slot_memory_gib, hot_lora_swap_s, is_hot_lora_sibling_on_slot,
+};
 
 /// Search `PATH` plus `~/.local/bin` (so systemd user services with minimal
 /// `PATH` still locate user-installed `whisper-server` / `sd-server` binaries).

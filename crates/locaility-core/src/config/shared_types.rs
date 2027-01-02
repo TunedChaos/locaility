@@ -8,9 +8,106 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::ModelSpec;
+use crate::config::{Config, ModelSpec};
 
 pub const DEFAULT_LIVE_MAX_LINES: usize = 200;
+pub const DEFAULT_NODE_PORT: u16 = 18766;
+
+/// Current UNIX epoch timestamp in fractional seconds.
+pub fn epoch_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Resolve dry-run posture from a control/hook JSON payload (`dry_run` overrides
+/// `!apply`, defaulting fail-closed to `true`).
+pub fn resolve_dry_run(body: &Value) -> bool {
+    if let Some(d) = body.get("dry_run").and_then(Value::as_bool) {
+        return d;
+    }
+    if let Some(a) = body.get("apply").and_then(Value::as_bool) {
+        return !a;
+    }
+    true
+}
+
+/// Configured routing tags for `node` (`&[]` when unknown or `"local"`).
+pub fn node_tags<'a>(cfg: &'a Config, node: &str) -> &'a [String] {
+    match cfg.nodes.get(node) {
+        Some(n) => n.tags.as_slice(),
+        None => &[],
+    }
+}
+
+/// True when a slot satisfies a model's optional `pin` rule: exact slot name,
+/// `"node:<name>"`, `"device:cpu"`/`"device:gpu"`, or `"tag:<tag>"` against
+/// either `extra_tags` (from a live snapshot) or `cfg.nodes[node].tags`.
+pub fn pin_matches_slot(
+    cfg: &Config,
+    slot_name: &str,
+    slot_node: &str,
+    slot_device: &str,
+    extra_tags: &[String],
+    spec: Option<&ModelSpec>,
+) -> bool {
+    let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
+        return true;
+    };
+    let pins: Vec<&str> = match pin {
+        Value::String(s) if !s.is_empty() => vec![s.as_str()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => return true,
+    };
+    if pins.is_empty() {
+        return true;
+    }
+    let norm_node = if slot_node.is_empty() {
+        "local"
+    } else {
+        slot_node
+    };
+    let node_pin = format!("node:{norm_node}");
+    let node_uuid = cfg.node_uuid(norm_node);
+    let slot_uuid = cfg
+        .slots
+        .iter()
+        .find(|s| s.name == slot_name)
+        .and_then(|s| s.uuid.as_deref());
+    let tags = if !extra_tags.is_empty() {
+        extra_tags
+    } else {
+        node_tags(cfg, norm_node)
+    };
+    pins.iter().any(|&p| {
+        p == slot_name
+            || slot_uuid.is_some_and(|u| crate::slot_identity::matches_entity_ref(slot_name, u, p))
+            || p == node_pin.as_str()
+            || p.strip_prefix("node:").is_some_and(|np| {
+                crate::slot_identity::matches_entity_ref(norm_node, &node_uuid, np)
+            })
+            || crate::device::pin_targets_device(p, slot_device)
+            || p.strip_prefix("tag:")
+                .is_some_and(|tag| tags.iter().any(|t| t == tag))
+    })
+}
+
+/// Validate a shard worker URL for the HTTP/1.1 Upgrade RPC tunnel.
+pub fn validate_rpc_tunnel_node_url(url: &str, allow_plaintext: bool) -> Result<(), String> {
+    if url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Err(format!(
+            "shard node url '{url}' uses https:// reverse-proxying; Mode B RPC tunnels upgrade \
+             direct LAN/WireGuard/Tailscale http:// connections (with allow_plaintext=true) and \
+             encrypt all frames in-band with ChaCha20-Poly1305 AEAD"
+        ));
+    }
+    crate::node_transport::validate_node_transport_url(url, allow_plaintext)
+}
 
 /// Normalize and deduplicate participating node names for a Mode B sharded slot.
 pub fn normalize_shard_nodes(raw: &[String]) -> Vec<String> {

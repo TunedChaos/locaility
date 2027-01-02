@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::clock;
@@ -16,97 +15,11 @@ use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 #[cfg(test)]
 use crate::scheduler::SlotState;
 use crate::scheduler::{epoch_now, Scheduler};
-use crate::scorecard::{FacetScorecardSummary, TierScorecardSummary};
-
-const MAX_VERSION_LEN: usize = 64;
-const MAX_SCORECARD_SUMMARIES: usize = 16;
-const MAX_FACET_SCORECARD_SUMMARIES: usize = 32;
-
-/// Additive worker `/health` payload fields parsed by the coordinator.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct NodeHealthReport {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hardware_fingerprint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scorecard_summaries: Vec<TierScorecardSummary>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub facet_scorecard_summaries: Vec<FacetScorecardSummary>,
-}
-
-fn sanitize_fingerprint(raw: Option<&str>) -> Option<String> {
-    let raw = raw?.trim();
-    if raw.is_empty() || raw.len() > MAX_VERSION_LEN {
-        return None;
-    }
-    if !raw
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return None;
-    }
-    Some(raw.to_string())
-}
-
-fn sanitize_summaries(raw: Vec<TierScorecardSummary>) -> Vec<TierScorecardSummary> {
-    raw.into_iter()
-        .filter(|s| {
-            !s.model_id.trim().is_empty()
-                && s.model_id.len() <= 128
-                && !s.model_id.chars().any(char::is_control)
-                && s.alpha.is_finite()
-                && s.beta.is_finite()
-                && s.alpha > 0.0
-                && s.beta > 0.0
-                && s.ewma_latency_ms.is_finite()
-                && s.ewma_latency_ms >= 0.0
-                && s.ewma_tok_s.is_finite()
-                && s.ewma_tok_s >= 0.0
-                && s.ewma_wh.is_finite()
-                && s.ewma_wh >= 0.0
-        })
-        .take(MAX_SCORECARD_SUMMARIES)
-        .collect()
-}
-
-fn sanitize_facet_summaries(raw: Vec<FacetScorecardSummary>) -> Vec<FacetScorecardSummary> {
-    raw.into_iter()
-        .filter(|s| {
-            !s.model_id.trim().is_empty()
-                && s.model_id.len() <= 128
-                && !s.model_id.chars().any(char::is_control)
-                && crate::facets::FacetPath::parse(&s.facet)
-                    .is_some_and(|fp| fp.as_str() != "general")
-                && s.alpha.is_finite()
-                && s.beta.is_finite()
-                && s.alpha > 0.0
-                && s.beta > 0.0
-                && s.ewma_latency_ms.is_finite()
-                && s.ewma_latency_ms >= 0.0
-                && s.ewma_tok_s.is_finite()
-                && s.ewma_tok_s >= 0.0
-                && s.ewma_wh.is_finite()
-                && s.ewma_wh >= 0.0
-        })
-        .take(MAX_FACET_SCORECARD_SUMMARIES)
-        .collect()
-}
-
-/// Normalize a worker-reported version string: trim whitespace, reject empty
-/// strings, control characters, and overly long values so untrusted responses
-/// cannot bloat node cards or logs.
-fn sanitize_version(raw: Option<&str>) -> Option<String> {
-    let raw = raw?;
-    if raw.chars().any(char::is_control) {
-        return None;
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_VERSION_LEN {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
+pub use crate::scorecard::{
+    parse_health_report, sanitize_health_fingerprint as sanitize_fingerprint,
+    sanitize_health_summaries as sanitize_summaries, sanitize_health_version as sanitize_version,
+    NodeHealthReport, TierScorecardSummary,
+};
 
 /// One monitored node's health state. Starts healthy: a node only goes down
 /// after enough consecutive probe failures or a mid-request transport failure.
@@ -376,29 +289,6 @@ impl NodeHealth {
             out.push(Value::Object(obj));
         }
         out
-    }
-}
-
-/// Parse a worker `/health` JSON object into a sanitized [`NodeHealthReport`].
-/// Backward-compatible with legacy workers omitting `version`, `hardware_fingerprint`,
-/// or `scorecard_summaries`.
-pub fn parse_health_report(body: &Value) -> NodeHealthReport {
-    let version = sanitize_version(body.get("version").and_then(Value::as_str));
-    let hardware_fingerprint =
-        sanitize_fingerprint(body.get("hardware_fingerprint").and_then(Value::as_str));
-    let raw_summaries: Vec<TierScorecardSummary> = body
-        .get("scorecard_summaries")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    let raw_facet_summaries: Vec<FacetScorecardSummary> = body
-        .get("facet_scorecard_summaries")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    NodeHealthReport {
-        version,
-        hardware_fingerprint,
-        scorecard_summaries: sanitize_summaries(raw_summaries),
-        facet_scorecard_summaries: sanitize_facet_summaries(raw_facet_summaries),
     }
 }
 

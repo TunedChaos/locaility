@@ -399,11 +399,12 @@ pub async fn post_db(
     let state_for_local = state.clone();
     let act_owned = action.to_string();
     let local_res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let clear_cb = || state_for_local.node_health.clear_scorecard_summaries();
         let live = LiveDbHandles {
             usage: &state_for_local.usage,
             task_holds: &state_for_local.task_holds,
             queue_store: &state_for_local.queue_store,
-            node_health: Some(&state_for_local.node_health),
+            on_clear_scorecard_summaries: Some(&clear_cb),
         };
         match act_owned.as_str() {
             "backup" => {

@@ -79,38 +79,7 @@ pub(crate) fn build_setup_options(state_dir: &FsPath, cfg: &Value) -> Vec<Value>
         .collect()
 }
 
-pub(crate) fn build_preferences(state_dir: &FsPath, cfg: &Value) -> Vec<Value> {
-    let answers = crate::setup::preferences::load_answers(state_dir);
-    crate::setup::preferences::PREF_KEYS
-        .iter()
-        .chain(crate::setup::preferences::OPTIONAL_PREF_KEYS.iter())
-        .map(|k| {
-            let choice_options: Vec<Value> = k
-                .choices
-                .iter()
-                .map(|c| {
-                    json!({
-                        "value": c,
-                        "label": crate::setup::preferences::choice_short_label(k.id, c),
-                        "summary": crate::setup::preferences::option_text(k, c),
-                    })
-                })
-                .collect();
-            json!({
-                "id": k.id,
-                "path": format!("preferences.{}", k.id),
-                "label": k.label,
-                "description": k.description,
-                "kind": k.kind,
-                "choices": k.choices,
-                "choice_options": choice_options,
-                "default": k.default,
-                "value": crate::setup::preferences::effective_value(cfg, k),
-                "status": crate::setup::preferences::key_status(&answers, k.id),
-            })
-        })
-        .collect()
-}
+pub use crate::setup::preferences::build_preferences;
 
 pub(crate) fn build_field_tiers(cfg: &Value) -> BTreeMap<String, MutabilityTier> {
     let mut out = BTreeMap::new();

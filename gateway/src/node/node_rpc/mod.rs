@@ -98,9 +98,7 @@ impl RpcShardManager {
     }
 }
 
-pub(crate) fn rpc_cache_dir(state_dir: &Path) -> PathBuf {
-    state_dir.join("cache").join("rpc")
-}
+pub(crate) use locaility_core::fs_paths::rpc_cache_dir;
 
 fn sum_dir_bytes(dir: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else {

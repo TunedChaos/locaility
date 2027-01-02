@@ -222,7 +222,7 @@ pub(crate) fn build_nodes_payload(state: &AppState) -> (Value, Vec<Value>) {
                 }
             }
         }
-        host_entry["scorecards"] = crate::scorecard::view::build_scorecards_snapshot(state);
+        host_entry["scorecards"] = crate::admin_scorecard_view::build_scorecards_snapshot(state);
     }
     let ups_snap = crate::energy::latest_ups_snapshot();
     if let Some(loc_e) = crate::energy::fleet::latest_local_sample() {

@@ -191,55 +191,7 @@ for raw in sys.stdin:
         proto_out.flush()
 "#;
 
-/// Create a per-request scratch directory atomically with `0700` permissions
-/// and 128 bits of CSPRNG hex entropy, rejecting pre-existing dirs or symlinks.
-pub(crate) fn create_atomic_0700_scratch_dir(prefix: &str) -> Result<PathBuf, String> {
-    let base = std::env::temp_dir();
-    let pid = std::process::id();
-    for _ in 0..16 {
-        let nonce = crate::node_transport::generate_nonce();
-        let candidate = base.join(format!("locaility-{prefix}-{pid}-{nonce}"));
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut b = fs::DirBuilder::new();
-            b.mode(0o700);
-            b
-        };
-        #[cfg(not(unix))]
-        let builder = fs::DirBuilder::new();
-        match builder.create(&candidate) {
-            Ok(()) => {
-                let meta = fs::symlink_metadata(&candidate).map_err(|e| {
-                    let _ = fs::remove_dir_all(&candidate);
-                    format!("stat scratch dir {}: {e}", candidate.display())
-                })?;
-                if !meta.is_dir() || meta.file_type().is_symlink() {
-                    let _ = fs::remove_dir(&candidate);
-                    return Err("scratch path is not a regular directory".to_string());
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mode = meta.permissions().mode() & 0o777;
-                    if mode != 0o700 {
-                        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))
-                            .map_err(|e| {
-                                let _ = fs::remove_dir_all(&candidate);
-                                format!("chmod 0700 scratch dir {}: {e}", candidate.display())
-                            })?;
-                    }
-                }
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!("create scratch dir {}: {e}", candidate.display()));
-            }
-        }
-    }
-    Err("exhausted retries creating unique 0700 scratch directory".to_string())
-}
+pub use locaility_domain::engines::tool_media::create_atomic_0700_scratch_dir;
 
 /// RAII `0700` per-request temporary directory removed automatically on drop.
 pub(super) struct ScratchMediaDir {

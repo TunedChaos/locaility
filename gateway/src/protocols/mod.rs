@@ -179,7 +179,7 @@ pub(crate) async fn run_translated_chat(
     };
     let mut model = target.model;
     let profile_report =
-        crate::profiles::apply::apply_for_state(state, headers, endpoint, &model, &mut chat_body);
+        crate::admin_profiles::apply_for_state(state, headers, endpoint, &model, &mut chat_body);
     let passive_joint = proxy::extract_passive_joint(headers, &chat_body);
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
     if record.reason.is_none() {

@@ -22,12 +22,7 @@ pub const MIN_RECOMMENDED_TOKEN_LEN: usize = 16;
 
 /// Read the trimmed admin token from the configured environment variable.
 /// Empty or whitespace-only values are treated as unset.
-pub(crate) fn configured_token(env_name: &str) -> Option<String> {
-    std::env::var(env_name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
+pub(crate) use locaility_core::crypto::configured_token;
 
 /// True when an admin token is configured (gateway.admin_token_env is set and non-empty).
 pub(crate) fn token_required(state: &AppState) -> bool {
@@ -528,6 +523,18 @@ pub async fn unload(State(state): State<AppState>, headers: HeaderMap, body: Byt
         }
         Err(e) => e.into_response(),
     }
+}
+
+/// `GET /admin/version`: returns the gateway release version and all frozen
+/// public interface contract versions. Follows standard admin auth.
+pub async fn admin_version(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    json_response(
+        StatusCode::OK,
+        &crate::schema::interface_versions_json(VERSION),
+    )
 }
 
 #[path = "admin_reload.rs"]

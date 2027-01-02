@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::chacha20poly1305::{open, seal, COUNTER_96_LEN, KEY_LEN, TAG_LEN};
-use crate::node_transport::{hmac_sha256, validate_node_transport_url};
+use crate::node_transport::hmac_sha256;
 
 pub const UPGRADE_PROTOCOL: &str = "locaility-rpc-v1";
 pub const HEADER_COORDINATOR_ID: &str = "x-locaility-coordinator-id";
@@ -179,18 +179,7 @@ pub fn coordinator_allowed(
 /// fails fast on `https://` reverse proxies (since `locaility-rpc-v1` upgrades
 /// raw HTTP/1.1 sockets and encrypts frames in-band with ChaCha20-Poly1305),
 /// and enforces `allow_plaintext` on off-loopback `http://`.
-//TODO(mode-b-m2): wired into coordinator sharding::orchestrator in Milestone 2.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn validate_rpc_tunnel_node_url(url: &str, allow_plaintext: bool) -> Result<(), String> {
-    if url.trim().to_ascii_lowercase().starts_with("https://") {
-        return Err(format!(
-            "shard node url '{url}' uses https:// reverse-proxying; Mode B RPC tunnels upgrade \
-             direct LAN/WireGuard/Tailscale http:// connections (with allow_plaintext=true) and \
-             encrypt all frames in-band with ChaCha20-Poly1305 AEAD"
-        ));
-    }
-    validate_node_transport_url(url, allow_plaintext)
-}
+pub use locaility_core::shared_types::validate_rpc_tunnel_node_url;
 
 #[inline]
 fn frame_counter_96(dir_prefix: &[u8; 4], seq: u64) -> [u8; COUNTER_96_LEN] {

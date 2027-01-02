@@ -15,27 +15,7 @@ use crate::http_client;
 use crate::runtime::{self, NativeRuntime};
 use crate::selector::SlotSnapshot;
 
-pub fn gateway_url(cfg: &Config) -> String {
-    if let Ok(env) = std::env::var("LOCAILITY_GATEWAY_URL") {
-        let trimmed = env.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    format!("http://{}:{}", cfg.gateway.host, cfg.gateway.port)
-}
-
-pub fn admin_headers(cfg: &Config) -> Vec<(&'static str, String)> {
-    http_client::bearer_headers(&cfg.gateway.admin_token_env)
-}
-
-pub async fn gateway_is_up(cfg: &Config) -> bool {
-    let url = format!("{}/health", gateway_url(cfg));
-    matches!(
-        http_client::get_json(&url, &[], 2.0).await,
-        Ok((200..=299, v)) if v.get("status").and_then(Value::as_str) == Some("ok")
-    )
-}
+pub use locaility_core::cli_primitives::{admin_headers, gateway_is_up, gateway_url};
 
 pub async fn start_gateway_daemon(
     cfg: &Config,

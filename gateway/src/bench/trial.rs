@@ -14,7 +14,6 @@ use std::cmp::Ordering;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::bench::calibrate::{record_bench_cases_with_role, role_to_tier};
@@ -22,14 +21,15 @@ use crate::bench::ladder::select_cases_for_tier;
 use crate::bench::promote::{promote_role, stats_note};
 use crate::bench::stream::{run_case, CaseResult};
 use crate::bench::suites::load_suites;
-use crate::bench::verify::challenger_wins;
+pub use crate::bench::verify::{
+    evaluate_trial_verdict, select_worthy_challengers, ModelTrialOutcome,
+};
 use crate::cli_kit::take_opt_val;
 use crate::cli_use;
 use crate::config::Config;
 use crate::finder::actions::{
     load_state_config, notify_gateway, repo_slug, save_config_with_backup, sync_harness_msg,
 };
-use crate::finder::challengers::pareto::ChallengerKind;
 use crate::finder::challengers::{
     discover_challengers, ChallengerCandidate, ChallengerOpts, IncumbentSummary,
 };
@@ -53,109 +53,6 @@ Options:
   --accept-license       acknowledge restricted/non-commercial upstream model terms
   --json                 emit structured JSON output";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ModelTrialOutcome {
-    pub candidate_name: String,
-    pub hf_repo: String,
-    pub role: String,
-    pub download_gib: f64,
-    pub est_memory_gib: f64,
-    pub dry_run: bool,
-    pub downloaded: bool,
-    pub load_smoke_ok: bool,
-    pub cases_run: usize,
-    pub cases_passed: usize,
-    pub challenger_pass_rate: f64,
-    pub challenger_tok_s: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub incumbent_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub incumbent_pass_rate: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub incumbent_tok_s: Option<f64>,
-    pub won: bool,
-    pub promoted: bool,
-    pub cleaned_up_loser: bool,
-    pub summary: String,
-}
-
-fn kind_priority(c: &ChallengerCandidate) -> u8 {
-    match c.challenger_kind {
-        Some(ChallengerKind::TierGapFill) => 0,
-        Some(ChallengerKind::EfficiencyPareto) => 1,
-        Some(ChallengerKind::QualityUpgrade) => 2,
-        _ if c.beats_incumbent_claim => 2,
-        _ => 3,
-    }
-}
-
-pub fn select_worthy_challengers(candidates: Vec<ChallengerCandidate>) -> Vec<ChallengerCandidate> {
-    let mut worthy: Vec<ChallengerCandidate> = candidates
-        .into_iter()
-        .filter(|c| {
-            !c.already_installed
-                && c.fits_memory
-                && c.fits_disk
-                && c.hf_repo.as_deref().is_some_and(|r| !r.trim().is_empty())
-                && (c.beats_incumbent_claim
-                    || matches!(
-                        c.challenger_kind,
-                        Some(
-                            ChallengerKind::TierGapFill
-                                | ChallengerKind::EfficiencyPareto
-                                | ChallengerKind::QualityUpgrade
-                        )
-                    ))
-        })
-        .collect();
-
-    worthy.sort_by(|a, b| {
-        kind_priority(a)
-            .cmp(&kind_priority(b))
-            .then_with(|| {
-                b.external_score
-                    .partial_cmp(&a.external_score)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .then_with(|| {
-                a.est_memory_gib
-                    .partial_cmp(&b.est_memory_gib)
-                    .unwrap_or(Ordering::Equal)
-            })
-    });
-
-    let mut seen_repos = Vec::new();
-    worthy.retain(|c| {
-        let key = c
-            .hf_repo
-            .as_deref()
-            .unwrap_or(c.id.as_str())
-            .to_ascii_lowercase();
-        if seen_repos.contains(&key) {
-            false
-        } else {
-            seen_repos.push(key);
-            true
-        }
-    });
-    worthy
-}
-
-pub fn evaluate_trial_verdict(
-    load_smoke_ok: bool,
-    c_pass_rate: f64,
-    c_tok_s: f64,
-    incumbent_stats: Option<(f64, f64)>,
-) -> bool {
-    if !load_smoke_ok {
-        return false;
-    }
-    match incumbent_stats {
-        Some((inc_pass, inc_tok_s)) => challenger_wins(inc_pass, c_pass_rate, inc_tok_s, c_tok_s),
-        None => c_pass_rate >= 0.66,
-    }
-}
-
 fn role_to_capability(role: &str) -> &'static str {
     match role {
         "code" | "coding" => "coding",
@@ -177,34 +74,6 @@ fn confirm_cli(prompt: &str) -> bool {
         return false;
     }
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-}
-
-pub fn discover_worthy_challengers_cached(state_dir: &Path) -> Vec<ChallengerCandidate> {
-    let sd = state_dir.to_path_buf();
-    let source = if cfg!(test) {
-        "leaderboard".to_string()
-    } else {
-        "leaderboard,hf".to_string()
-    };
-    let handle = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()?;
-        let opts = ChallengerOpts {
-            role: None,
-            source,
-            node: None,
-            limit: 5,
-            max_gb: None,
-            seed_priors: false,
-        };
-        let rep = rt.block_on(discover_challengers(&opts, &sd)).ok()?;
-        let flat: Vec<ChallengerCandidate> =
-            rep.roles.into_iter().flat_map(|r| r.candidates).collect();
-        Some(select_worthy_challengers(flat))
-    });
-    handle.join().ok().flatten().unwrap_or_default()
 }
 
 pub fn run_auto_trial_once_if_idle(

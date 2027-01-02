@@ -125,15 +125,7 @@ pub(crate) fn parse_json_object(body: &Bytes, allow_empty: bool) -> Result<Value
 
 /// Resolve `dry_run` with fail-safe default `true` (`dry_run` takes precedence;
 /// `apply` is accepted as an alias for `!dry_run`).
-pub(crate) fn resolve_dry_run(body: &Value) -> bool {
-    if let Some(d) = body.get("dry_run").and_then(Value::as_bool) {
-        return d;
-    }
-    if let Some(a) = body.get("apply").and_then(Value::as_bool) {
-        return !a;
-    }
-    true
-}
+pub(crate) use locaility_core::shared_types::resolve_dry_run;
 
 pub(crate) fn parse_apply_mode(body: &Value) -> Result<&'static str, Response> {
     match body.get("mode").and_then(Value::as_str) {

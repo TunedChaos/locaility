@@ -330,3 +330,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     crate::harness::pty_session::global_session_manager().cancel_all_active();
     0
 }
+
+#[cfg(test)]
+#[path = "pty_session_security_tests.rs"]
+mod pty_session_security_tests;

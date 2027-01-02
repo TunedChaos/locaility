@@ -3,6 +3,7 @@
 //! Foundational configuration, schema, crypto, hardware, HTTP, SQLite, queue,
 //! secrets, and licensing primitives for LocAIlity.
 
+pub mod cli_primitives;
 pub mod clock;
 #[path = "config/mod.rs"]
 pub mod config_group;
@@ -18,6 +19,7 @@ pub mod licensing;
 pub mod node_auth;
 pub mod node_transport;
 pub mod queue_store;
+pub mod scrub;
 pub mod secrets_store;
 pub mod version;
 

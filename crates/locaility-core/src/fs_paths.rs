@@ -81,3 +81,22 @@ pub fn resolve_binary_on_path_or_user_local(bin: &str) -> Option<PathBuf> {
 pub fn which(bin: &str) -> Option<PathBuf> {
     resolve_binary_on_path_or_user_local(bin)
 }
+
+/// Directory holding local Mode B RPC shard weight caches (`<state_dir>/cache/rpc`).
+pub fn rpc_cache_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("cache").join("rpc")
+}
+
+/// Resolve an on-disk model weight file from a raw JSON model entry (`path`,
+/// `gguf`, `file`, `source`, or Hugging Face Hub snapshot cache).
+pub fn resolve_configured_model_file(entry: &serde_json::Value) -> Option<PathBuf> {
+    for key in ["path", "gguf", "file", "source"] {
+        if let Some(raw) = entry.get(key).and_then(serde_json::Value::as_str) {
+            let p = expand_home(raw.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    crate::licensing::sidecar::resolve_hf_cached_weight_file(entry)
+}

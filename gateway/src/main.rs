@@ -6,80 +6,65 @@
 
 #[path = "admin/mod.rs"]
 mod admin_group;
-#[path = "bandit/mod.rs"]
-mod bandit_group;
 mod bench;
 #[path = "cli/mod.rs"]
 mod cli_group;
-#[path = "config/mod.rs"]
-mod config_group;
 mod control;
-#[path = "db/mod.rs"]
-mod db_group;
-mod doctor;
-mod energy;
 #[path = "events/mod.rs"]
 mod events_group;
-mod facets;
-mod finder;
 mod gateway_boot;
-mod harness;
-mod hooks;
 #[path = "http/mod.rs"]
 mod http_group;
 mod lan;
 mod mcp;
-mod monitor;
 #[path = "node/mod.rs"]
 mod node_group;
-mod profiles;
 mod protocols;
 #[path = "proxy/mod.rs"]
 mod proxy_group;
-#[path = "rules/mod.rs"]
-mod rules_group;
 mod runtime;
 #[path = "scheduler/mod.rs"]
 mod scheduler_group;
-mod scorecard;
-mod service;
-mod setup;
 mod sharding;
 mod tui;
 
 pub(crate) use admin_group::{
-    admin, admin_bench, admin_licenses, admin_node_models, admin_plan, admin_queue, admin_tasks,
-    dashboard, dashboard_ws, history, history_routing, live, mode_display, model_display, openapi,
-};
-pub(crate) use bandit_group::{
-    bandit, bandit_facets, bandit_joint, bandit_priors, bandit_rightsize, optimization, selector,
-    strategy, strategy_history, strategy_hybrid,
+    admin, admin_bench, admin_energy, admin_licenses, admin_monitor, admin_node_models, admin_plan,
+    admin_profiles, admin_queue, admin_scorecard_view, admin_tasks, dashboard, dashboard_ws,
+    history, history_routing, live, openapi,
 };
 pub(crate) use cli_group::{
     cli_ask, cli_completions, cli_db, cli_entry, cli_install, cli_install_win, cli_kit, cli_node,
     cli_pipe, cli_plan, cli_review, cli_rules, cli_run, cli_run_unload, cli_self_update, cli_top,
     cli_usage, cli_use, cli_wait, release_notes,
 };
-pub(crate) use config_group::{planner, planner_sharded, schema};
-pub(crate) use db_group::{db_maint, db_ops, task_holds, usage, usage_actors};
 pub(crate) use events_group::{
     events, events_admin, events_http, events_io, events_node, events_sched,
 };
 pub(crate) use http_group::http_security;
 pub(crate) use locaility_core::config_group::{config, config_normalize};
+#[cfg(test)]
+pub(crate) use locaility_core::hardware_net;
+#[cfg(test)]
+pub(crate) use locaility_domain::bandit_priors;
 pub(crate) use locaility_core::{
-    app_guard, app_identity, clock, db_pragmas, device, error, error_slice, hardware,
-    hardware_caps, hardware_net, hardware_storage, http_client, kit, licensing, mem_diet,
-    node_auth, node_transport, queue_store, resources, safe_json, sanitize, secrets, secrets_store,
-    slot_identity, slot_migration, version,
+    app_guard, app_identity, clock, device, error, error_slice, hardware, hardware_caps,
+    hardware_storage, http_client, kit, licensing, mem_diet, node_auth, node_transport,
+    queue_store, resources, safe_json, sanitize, secrets, secrets_store, slot_identity,
+    slot_migration, version,
+};
+pub(crate) use locaility_domain::{
+    bandit_joint, bandit_rightsize, db_maint, db_ops, doctor, energy, facets, finder, harness,
+    hooks, mode_display, model_display, monitor, optimization, planner, planner_sharded, profiles,
+    rules, rules_audit, schema, scorecard, selector, service, setup, strategy, strategy_history,
+    strategy_hybrid, task_holds, usage, usage_actors, verify_receipt,
 };
 pub(crate) use node_group::{
     node, node_busy, node_control, node_control_ops, node_discovery, node_distributed, node_energy,
     node_failover, node_handlers, node_health, node_models, node_rpc, node_staging, node_view,
     rpc_tunnel, staging,
 };
-pub(crate) use proxy_group::{inflight_cancel, lb, loop_guard, proxy};
-pub(crate) use rules_group::{rules, rules_audit, verify_receipt};
+pub(crate) use proxy_group::{inflight_cancel, lb, live_queue_track, loop_guard, proxy, strategy_proxy};
 pub(crate) use scheduler_group::{
     contention, controller, hardware_caps_fleet, placement, pools, reaper, reserve_gate,
     sched_admin, sched_load_guard, sched_nodes, scheduler, state,
@@ -130,7 +115,7 @@ pub fn router(state: state::AppState) -> Router {
         .merge(protocols::media::media_router())
         .route("/v1/messages", post(protocols::anthropic::handle))
         .route("/v1/responses", post(protocols::responses::handle))
-        .route("/admin/version", get(schema::admin_version))
+        .route("/admin/version", get(admin::admin_version))
         .route("/admin/slots", get(admin::slots))
         .route("/admin/nodes", get(admin::nodes))
         .route("/admin/nodes/discover", post(admin::nodes_discover))
@@ -177,7 +162,7 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/plan", post(admin_plan::admin_plan))
         .route(
             "/admin/profiles",
-            get(profiles::admin::list).post(profiles::admin::update),
+            get(admin_profiles::list).post(admin_profiles::update),
         )
         .route(
             "/admin/plan/{task_id}/release",
@@ -233,14 +218,14 @@ pub fn router(state: state::AppState) -> Router {
         )
         .route("/admin/usage", get(admin::usage))
         .route("/admin/history", get(history::handle))
-        .route("/admin/monitor", get(monitor::handle))
+        .route("/admin/monitor", get(admin_monitor::handle))
         .route(
             "/admin/energy",
-            get(energy::handle).post(energy::config_api::handle_update_config),
+            get(admin_energy::handle).post(admin_energy::handle_update_config),
         )
         .route(
             "/admin/energy/sample",
-            get(energy::live_sample::handle_live_sample),
+            get(admin_energy::handle_live_sample),
         )
         .route("/admin/usage/skip", post(admin::usage_skip))
         .route("/admin/usage/cloud", post(admin::usage_cloud))
@@ -301,9 +286,42 @@ pub fn router(state: state::AppState) -> Router {
         .with_state(state)
 }
 
+fn register_cross_tier_hooks() {
+    hooks::git_hook::register_hook_cli_runners(
+        |state_dir| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|rt| {
+                    rt.block_on(cli_run_unload::drain_and_unload_local_for_run(state_dir))
+                })
+                .unwrap_or(false)
+        },
+        |run_args, state_dir, repo_root| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|rt| {
+                    rt.block_on(cli_run::cmd_run_in_dir(run_args, state_dir, Some(repo_root)))
+                })
+                .unwrap_or(1)
+        },
+    );
+    service::register_pid_daemon_reloader(|cfg, cfg_path, state_dir| {
+        cli_use::gw::stop_gateway_daemon(state_dir);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(cli_use::start_gateway_daemon(cfg, cfg_path, state_dir))
+    });
+    bench::verify::register_auto_trial_runner(bench::trial::run_auto_trial_once_if_idle);
+}
+
 fn main() {
     let _ = mem_diet::init_allocator_bounds();
     cli_pipe::install_broken_pipe_handler();
+    register_cross_tier_hooks();
     let mut raw_args = std::env::args();
     let argv0 = raw_args.next().unwrap_or_default();
     let rest: Vec<String> = raw_args.collect();

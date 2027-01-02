@@ -3,11 +3,10 @@
 //! HTTP handler (`GET /admin/history`), `UsageDb` connection handle accessor,
 //! and additive migration/savings unit tests for `history`.
 
-use std::sync::{Arc, Mutex};
-
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+#[cfg(test)]
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -16,17 +15,10 @@ use super::build;
 use super::{has_column, migrate, MAX_POINTS, RANGES};
 use crate::error::{json_response, unauthorized_response};
 use crate::state::AppState;
-use crate::usage::UsageDb;
 
 #[derive(serde::Deserialize)]
 pub struct HistoryQuery {
     range: Option<String>,
-}
-
-impl UsageDb {
-    pub fn conn_handle(&self) -> Arc<Mutex<Connection>> {
-        self.conn.clone()
-    }
 }
 
 pub async fn handle(

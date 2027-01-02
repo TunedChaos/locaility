@@ -8,9 +8,7 @@ use std::path::Path;
 use crate::bench::ladder::order_models_ascending;
 use crate::config::Config;
 use crate::facets::harvest::harvest_from_model_spec;
-use crate::facets::{
-    facet_affinity_score, model_satisfies_modalities, resolve_freeform_facet, FacetPath, Modality,
-};
+use crate::facets::{facet_affinity_score, model_satisfies_modalities, FacetPath, Modality};
 use crate::scorecard::cache::snapshot_cached;
 use crate::scorecard::fingerprint::local_hardware_fingerprint;
 use crate::selector::{infer_tier, SlotSnapshot, Tier};
@@ -23,90 +21,7 @@ const M_IMAGE_OUT_ONLY: &[Modality] = &[Modality::ImageOut];
 const M_MESH_3D_OUT_ONLY: &[Modality] = &[Modality::Mesh3dOut];
 const M_VIDEO_OUT_ONLY: &[Modality] = &[Modality::VideoOut];
 
-/// Built-in specialty verification roles from `rules/bench_suites.json`:
-/// `(suite_role, canonical_facet_path, target_tier)`.
-pub const SPECIALTY_BENCH_ROLES: &[(&str, &str, Tier)] = &[
-    ("openusd-3d", "spatial-3d/scene/openusd", Tier::Large),
-    ("gui-control", "control/gui/desktop", Tier::Medium),
-    ("vector-2d", "art-2d/vector/svg", Tier::Medium),
-    ("analytics", "analytics/data/statistics", Tier::Medium),
-    (
-        "accounting",
-        "business/accounting/reconciliation",
-        Tier::Medium,
-    ),
-    ("reasoning", "research/math/symbolic", Tier::Large),
-    ("code-rust", "code/systems/rust", Tier::Large),
-    ("code-typescript", "code/web/typescript", Tier::Large),
-    (
-        "research-synthesis",
-        "research/synthesis/literature",
-        Tier::Large,
-    ),
-    ("vision-vqa", "vision/understanding/vqa", Tier::Medium),
-    ("audio-speech", "audio/speech/postprocess", Tier::Medium),
-    ("audio-stt", "audio/speech/stt", Tier::Small),
-    ("audio-tts", "audio/speech/tts", Tier::Small),
-    ("image-gen", "art-2d/raster/illustration", Tier::Medium),
-    ("3d-gen", "spatial-3d/mesh/generation", Tier::Medium),
-    ("video-gen", "video/generative/clip", Tier::Large),
-    ("dcc-3d", "spatial-3d/dcc", Tier::Large),
-    ("shaders-render", "spatial-3d/render/shaders", Tier::Large),
-    ("cad-eda", "engineering/cad/parametric", Tier::Large),
-    ("game-engines", "code/game", Tier::Large),
-    (
-        "science-gis-quantum",
-        "research/science/domain",
-        Tier::Large,
-    ),
-    (
-        "systems-security-re",
-        "code/security/reverse-engineering",
-        Tier::Large,
-    ),
-    ("office-data", "office/document/automation", Tier::Medium),
-];
-
-/// Map a benchmark suite or role identifier (`"openusd-3d"`, `"openusd-3d-v1"`,
-/// `"accounting"`, `"code"`, etc.) to its canonical `FacetPath` string.
-pub fn bench_role_to_canonical_facet(role: &str) -> Option<String> {
-    let trimmed = role.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let base = trimmed.strip_suffix("-v1").unwrap_or(trimmed.as_str());
-    let mapped = match base {
-        "triage" => Some("triage".to_string()),
-        "writing" => Some("writing".to_string()),
-        "code" | "coding" => Some("code".to_string()),
-        "reasoning" => Some("research/math/symbolic".to_string()),
-        "code-rust" => Some("code/systems/rust".to_string()),
-        "code-typescript" => Some("code/web/typescript".to_string()),
-        "research-synthesis" => Some("research/synthesis/literature".to_string()),
-        "openusd-3d" | "openusd" => Some("spatial-3d/scene/openusd".to_string()),
-        "gui-control" | "gui" => Some("control/gui/desktop".to_string()),
-        "vector-2d" | "svg" => Some("art-2d/vector/svg".to_string()),
-        "analytics" => Some("analytics/data/statistics".to_string()),
-        "accounting" => Some("business/accounting/reconciliation".to_string()),
-        "vision" | "vqa" | "vision-vqa" => Some("vision/understanding/vqa".to_string()),
-        "ocr" => Some("vision/document/ocr-vqa".to_string()),
-        "audio-speech" => Some("audio/speech/postprocess".to_string()),
-        "audio-stt" => Some("audio/speech/stt".to_string()),
-        "audio-tts" => Some("audio/speech/tts".to_string()),
-        "image-gen" => Some("art-2d/raster/illustration".to_string()),
-        "3d-gen" => Some("spatial-3d/mesh/generation".to_string()),
-        "video-gen" => Some("video/generative/clip".to_string()),
-        "dcc-3d" => Some("spatial-3d/dcc".to_string()),
-        "shaders-render" => Some("spatial-3d/render/shaders".to_string()),
-        "cad-eda" => Some("engineering/cad/parametric".to_string()),
-        "game-engines" => Some("code/game".to_string()),
-        "science-gis-quantum" => Some("research/science/domain".to_string()),
-        "systems-security-re" => Some("code/security/reverse-engineering".to_string()),
-        "office-data" => Some("office/document/automation".to_string()),
-        other => resolve_freeform_facet(other).map(|(fp, _)| fp.as_str().to_string()),
-    }?;
-    (mapped != "general").then_some(mapped)
-}
+pub use crate::facets::{bench_role_to_canonical_facet, SPECIALTY_BENCH_ROLES};
 
 /// Required input modalities to execute a benchmark suite's verification cases.
 pub fn bench_role_required_modalities(role: &str) -> &'static [Modality] {

@@ -106,30 +106,7 @@ fn validate_repo(raw: &str) -> Result<String, String> {
 
 /// Parse a `SHA256SUMS` document and return the lowercase 64-hex digest matching
 /// `filename` verbatim (`sha256  filename` or `sha256 *filename`).
-pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((digest, rest)) = line
-            .split_once("  ")
-            .or_else(|| line.split_once(" *"))
-            .or_else(|| line.split_once('\t'))
-        else {
-            continue;
-        };
-        let digest = digest.trim();
-        let name = rest.trim().trim_start_matches('*');
-        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        if name == filename {
-            return Some(digest.to_ascii_lowercase());
-        }
-    }
-    None
-}
+pub use locaility_core::crypto::parse_sha256sums;
 
 fn validate_release_base_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim().trim_end_matches('/');

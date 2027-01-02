@@ -187,3 +187,22 @@ fn locaility_core_crate_owns_foundational_primitives() {
         gw_clock.display()
     );
 }
+
+#[test]
+fn locaility_domain_crate_owns_routing_profiles_rules_and_platforms() {
+    let dir = locaility_core::kit::test_env::unique_temp_dir("domain-crate-test");
+    let plats =
+        locaility_domain::platforms::load_platforms(&dir).expect("platforms.json loads in domain");
+    assert!(plats.len() >= 20, "expected >= 20 platforms, got {}", plats.len());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let gw_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for moved in ["facets", "rules", "setup", "service"] {
+        assert!(
+            !gw_src.join(moved).exists(),
+            "{moved} must live in crates/locaility-domain, not {}",
+            gw_src.display()
+        );
+    }
+}
+

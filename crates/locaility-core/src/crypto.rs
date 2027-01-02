@@ -32,3 +32,59 @@ pub fn generate_hex_token_32b() -> Result<String, String> {
     }
     Ok(out)
 }
+
+/// Resolve a non-empty bearer token from the named environment variable.
+pub fn configured_token(env_name: &str) -> Option<String> {
+    std::env::var(env_name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Compute streaming SHA-256 digest of a file on disk with O(1) memory.
+pub fn sha256_file(path: &std::path::Path) -> Result<(String, u64), String> {
+    use std::io::Read;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((hex_encode(&hasher.finalize()), total))
+}
+
+/// Look up an exact filename in a GNU/BSD `SHA256SUMS` manifest and return its
+/// lowercase 64-hex-character digest.
+pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((digest, rest)) = line
+            .split_once("  ")
+            .or_else(|| line.split_once(" *"))
+            .or_else(|| line.split_once('\t'))
+        else {
+            continue;
+        };
+        let digest = digest.trim();
+        let name = rest.trim().trim_start_matches('*');
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        if name == filename {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}

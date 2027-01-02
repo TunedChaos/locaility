@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
   "crates/locaility-core",
+  "crates/locaility-domain",
   "crates/locaility-dashboard",
   "gateway",
   "crates/xtask",
@@ -18,6 +19,7 @@ authors = ["FlyingMongoose"]
 
 [workspace.dependencies]
 locaility-core = { path = "crates/locaility-core" }
+locaility-domain = { path = "crates/locaility-domain" }
 locaility-dashboard = { path = "crates/locaility-dashboard" }
 tokio = { version = "1.54", features = ["rt", "rt-multi-thread", "macros", "net", "time", "sync", "signal", "process"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }

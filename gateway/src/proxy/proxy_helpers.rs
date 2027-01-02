@@ -261,7 +261,7 @@ pub(crate) fn emit_task_cancelled_fields(
     }
 }
 
-pub(crate) use crate::mode_display::{enqueue_queued_prompt, start_live_tracking};
+pub(crate) use crate::live_queue_track::{enqueue_queued_prompt, start_live_tracking};
 
 /// JSON truthiness, matching Python's `bool(body.get("stream"))`.
 pub(crate) fn json_truthy(value: Option<&Value>) -> bool {
@@ -337,7 +337,7 @@ pub(crate) fn resolve_model_and_rewrite(
         }
         return Ok(target);
     }
-    let auto = crate::strategy::resolve_auto_target_for_request(state, headers, body_json)?;
+    let auto = crate::strategy_proxy::resolve_auto_target_for_request(state, headers, body_json)?;
     let resolved_via_alias_or_pool = !requested.is_empty() && requested != auto.model;
     Ok(crate::pools::ResolvedTarget {
         model: auto.model,

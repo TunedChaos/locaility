@@ -58,70 +58,7 @@ pub(crate) fn node_routing_map(cfg: &Config) -> BTreeMap<String, NodeRouting> {
 
 /// The configured tags of one node; empty when the node is unknown or has
 /// none. Backs "tag:<tag>" pins.
-pub(crate) fn node_tags<'a>(cfg: &'a Config, node: &str) -> &'a [String] {
-    match cfg.nodes.get(node) {
-        Some(n) => n.tags.as_slice(),
-        None => &[],
-    }
-}
-
-/// True when a slot satisfies a model's optional `pin` rule: exact slot name,
-/// `"node:<name>"`, `"device:cpu"`/`"device:gpu"`, or `"tag:<tag>"` against
-/// either `extra_tags` (from a live snapshot) or `cfg.nodes[node].tags`.
-/// Shared by scheduler placement and swap-aware model selection so pin
-/// enforcement never drifts between the two.
-pub(crate) fn pin_matches_slot(
-    cfg: &Config,
-    slot_name: &str,
-    slot_node: &str,
-    slot_device: &str,
-    extra_tags: &[String],
-    spec: Option<&crate::config::ModelSpec>,
-) -> bool {
-    let Some(pin) = spec.and_then(|m| m.pin.as_ref()) else {
-        return true;
-    };
-    let pins: Vec<&str> = match pin {
-        serde_json::Value::String(s) if !s.is_empty() => vec![s.as_str()],
-        serde_json::Value::Array(items) => items
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => return true,
-    };
-    if pins.is_empty() {
-        return true;
-    }
-    let norm_node = if slot_node.is_empty() {
-        "local"
-    } else {
-        slot_node
-    };
-    let node_pin = format!("node:{norm_node}");
-    let node_uuid = cfg.node_uuid(norm_node);
-    let slot_uuid = cfg
-        .slots
-        .iter()
-        .find(|s| s.name == slot_name)
-        .and_then(|s| s.uuid.as_deref());
-    let tags = if !extra_tags.is_empty() {
-        extra_tags
-    } else {
-        node_tags(cfg, norm_node)
-    };
-    pins.iter().any(|&p| {
-        p == slot_name
-            || slot_uuid.is_some_and(|u| crate::slot_identity::matches_entity_ref(slot_name, u, p))
-            || p == node_pin.as_str()
-            || p.strip_prefix("node:").is_some_and(|np| {
-                crate::slot_identity::matches_entity_ref(norm_node, &node_uuid, np)
-            })
-            || crate::device::pin_targets_device(p, slot_device)
-            || p.strip_prefix("tag:")
-                .is_some_and(|tag| tags.iter().any(|t| t == tag))
-    })
-}
+pub(crate) use locaility_core::shared_types::{node_tags, pin_matches_slot};
 
 /// Effective weight for `node` from mirrored routing metadata (default 1.0).
 pub(crate) fn node_weight(st: &State, node: &str) -> f64 {

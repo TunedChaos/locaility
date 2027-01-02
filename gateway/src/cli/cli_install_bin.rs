@@ -3,7 +3,6 @@
 //! Prebuilt and source Rust gateway binary installation helpers for `locaility install`.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,23 +15,7 @@ use crate::kit;
 use crate::runtime;
 
 /// Prompt for a line, returning `default` on empty input or EOF.
-pub fn prompt_line(prompt: &str, default: &str) -> String {
-    if !io::stdin().is_terminal() {
-        return default.to_string();
-    }
-    print!("{prompt} [{default}]: ");
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    if io::stdin().read_line(&mut line).is_err() {
-        return default.to_string();
-    }
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        default.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
+pub use locaility_core::cli_primitives::prompt_line;
 
 pub(super) fn find_cargo_tool(name: &str) -> Option<PathBuf> {
     if let Some(p) = runtime::which(name) {
