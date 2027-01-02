@@ -416,7 +416,9 @@ pub fn sanitize_health_summaries(raw: Vec<TierScorecardSummary>) -> Vec<TierScor
         .collect()
 }
 
-fn sanitize_health_facet_summaries(raw: Vec<FacetScorecardSummary>) -> Vec<FacetScorecardSummary> {
+pub fn sanitize_health_facet_summaries(
+    raw: Vec<FacetScorecardSummary>,
+) -> Vec<FacetScorecardSummary> {
     raw.into_iter()
         .filter(|s| {
             !s.model_id.trim().is_empty()

@@ -162,3 +162,91 @@ fn cli_use_pick_json_and_mcp_pick_parity() {
         serde_json::from_str(mcp_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(cli_json, mcp_json);
 }
+
+#[test]
+#[cfg(unix)]
+fn cross_tier_hook_runners_execute_drain_local_and_pre_push_fallback_under_foreign_git_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("cross-tier-hooks");
+    let state = tmp.path.join("state");
+    fs::create_dir_all(&state).unwrap();
+
+    // 1. `locaility hook drain-local` exercises the OnceLock drain callback registered by main().
+    let drain_out = Command::new(bin_path())
+        .args(["kit", "hook", "drain-local", "--state-dir"])
+        .arg(&state)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run drain-local");
+    assert!(drain_out.status.success());
+    let drain_json: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&drain_out.stdout)).unwrap();
+    assert_eq!(drain_json["status"], json!("ok"));
+
+    // 2. `locaility hook pre-push-verify` without a prior receipt exercises the registered
+    // fallback CLI runner (`llm-use run`) even when a foreign GIT_DIR is set in env.
+    let repo = tmp.path.join("dirty-pkg");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git");
+        assert!(out.status.success());
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    fs::write(repo.join("package.json"), "{\"name\":\"t\"}\n").unwrap();
+    fs::write(repo.join("index.js"), "export const v = 1;\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    fs::write(repo.join("index.js"), "export const v = 2;\n").unwrap();
+
+    let fake_bin = tmp.path.join("fakebin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let marker = tmp.path.join("fallback-runner-ran.txt");
+    let fake_npm = fake_bin.join("npm");
+    fs::write(
+        &fake_npm,
+        format!(
+            "#!/bin/sh\necho \"$@\" > \"{}\"\nexit 0\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_npm, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let verify_out = Command::new(bin_path())
+        .args(["kit", "hook", "pre-push-verify", "--state-dir"])
+        .arg(&state)
+        .arg("--project")
+        .arg(&repo)
+        .env("PATH", path_env)
+        .env("GIT_DIR", tmp.path.join("foreign-nonexistent-git-dir"))
+        .env_remove("LOCAILITY_BYPASS_HOOKS")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run pre-push-verify");
+    assert!(
+        verify_out.status.success(),
+        "pre-push-verify failed: {}{}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    assert!(
+        marker.is_file(),
+        "registered cross-tier pre-push fallback runner did not execute fake npm test!"
+    );
+}

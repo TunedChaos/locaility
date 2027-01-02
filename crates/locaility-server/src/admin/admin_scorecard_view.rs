@@ -140,11 +140,11 @@ pub fn build_scorecards_snapshot(state: &AppState) -> Value {
     if let Ok(conn) = state.usage.conn.lock() {
         let (f_rows, f_leaders) =
             super::admin_scorecard_view_facets::build_facet_leaderboard_slice_with_remote(
-            Some(&conn),
-            &cfg_clone,
-            &node_fingerprints,
-            &remote_facet_summaries,
-        );
+                Some(&conn),
+                &cfg_clone,
+                &node_fingerprints,
+                &remote_facet_summaries,
+            );
         facet_rows_json = f_rows;
         facet_leaders_json = f_leaders;
         if let Ok(mut stmt) = conn.prepare(

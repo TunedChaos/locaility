@@ -123,3 +123,24 @@ pub fn target_triple_for(os: &str, arch: &str) -> Result<(&'static str, &'static
 pub fn current_target_triple() -> Result<(&'static str, &'static str), String> {
     target_triple_for(std::env::consts::OS, std::env::consts::ARCH)
 }
+
+/// Repository-override environment variables exported by Git hook runners.
+pub const GIT_ENV_OVERRIDES: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+];
+
+/// Strip inherited Git hook repository-override variables from a child `Command`
+/// so explicit `-C <dir>` or `.current_dir(<dir>)` calls never leak into a parent hook's repo.
+pub fn scrub_git_env_overrides(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    for &k in GIT_ENV_OVERRIDES {
+        cmd.env_remove(k);
+    }
+    cmd
+}

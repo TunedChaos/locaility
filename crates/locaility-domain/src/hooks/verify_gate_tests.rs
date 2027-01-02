@@ -264,6 +264,21 @@ fn git_helpers_ignore_inherited_git_dir_from_hooks() {
         "test git helper leaked into inherited GIT_DIR!"
     );
     assert!(repo.join(".git/HEAD").is_file());
+
+    // Production helpers (resolve_git_toplevel on subdir, git_hook check, verify_gate origin URL)
+    // must also ignore relative/foreign GIT_DIR exported by parent Git hooks.
+    let subdir = repo.join("nested/sub");
+    fs::create_dir_all(&subdir).unwrap();
+    let _rel_gd = EnvGuard::set("GIT_DIR", ".git");
+    assert_eq!(
+        crate::verify_receipt::resolve_git_toplevel(&subdir),
+        Some(fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone())),
+        "resolve_git_toplevel on subdir must ignore inherited GIT_DIR=.git"
+    );
+    let hook_chk =
+        crate::hooks::git_hook::run_git_hook_action(Some(&repo), None, &sentinel, "check", true);
+    assert!(hook_chk.is_ok(), "git_hook check failed under GIT_DIR=.git");
+
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&sentinel);
 }

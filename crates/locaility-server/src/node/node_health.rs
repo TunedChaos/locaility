@@ -16,9 +16,10 @@ use crate::node_transport::{coordinator_headers, validate_node_transport_url};
 use crate::scheduler::SlotState;
 use crate::scheduler::{epoch_now, Scheduler};
 pub use crate::scorecard::{
-    parse_health_report, sanitize_health_fingerprint as sanitize_fingerprint,
+    parse_health_report, sanitize_health_facet_summaries as sanitize_facet_summaries,
+    sanitize_health_fingerprint as sanitize_fingerprint,
     sanitize_health_summaries as sanitize_summaries, sanitize_health_version as sanitize_version,
-    NodeHealthReport, TierScorecardSummary,
+    FacetScorecardSummary, NodeHealthReport, TierScorecardSummary,
 };
 
 /// One monitored node's health state. Starts healthy: a node only goes down

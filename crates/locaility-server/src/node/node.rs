@@ -250,7 +250,7 @@ pub struct NodeState {
     /// Mode B loopback `rpc-server` session manager and AEAD tunnel registry.
     pub rpc: Arc<crate::node_rpc::RpcShardManager>,
     /// Milestone 5 experimental `vLLM` + Ray and `SGLang` multi-node worker manager.
-    pub distributed: Arc<crate::node_distributed::DistributedWorkerManager>,
+    pub(crate) distributed: Arc<crate::node_distributed::DistributedWorkerManager>,
 }
 
 impl NodeState {

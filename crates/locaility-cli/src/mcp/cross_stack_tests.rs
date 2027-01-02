@@ -457,3 +457,90 @@ async fn mcp_remote_node_config_need_and_find_get_tools_forward_cleanly() {
     srv.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn completions_and_tui_slots_tab_render_sharded_and_experimental_badges() {
+    use crate::cli_top::Snapshot;
+    use crate::tui::render::render_frame;
+    use crate::tui::{TuiData, TuiState};
+
+    for sh in ["bash", "zsh", "powershell"] {
+        let script = render_completions(sh).unwrap();
+        assert!(
+            script.contains("--allow-experimental-distributed"),
+            "{sh} completion missing --allow-experimental-distributed"
+        );
+    }
+
+    let state = TuiState::default();
+    let data = TuiData {
+        top: Snapshot {
+            health: Some(json!({ "status": "ok", "version": "0.42.0", "queued": 0 })),
+            slots: Some(json!({
+                "slots": [
+                    {
+                        "name": "cluster-sharded",
+                        "uuid": "12345678-1234-4000-8000-1234567890ab",
+                        "model": "giant-64l",
+                        "state": "ready",
+                        "execution_mode": "sharded",
+                        "sharded": true,
+                        "in_flight": 1,
+                        "idle_for_s": 0,
+                        "shard_plan": {
+                            "runtime": "llamacpp",
+                            "experimental": false,
+                            "total_layers": 64,
+                            "slices": [
+                                { "node": "local", "layer_start": 0, "layer_end": 47, "share_pct": 75.0 },
+                                { "node": "worker-a", "layer_start": 48, "layer_end": 63, "share_pct": 25.0 }
+                            ]
+                        }
+                    },
+                    {
+                        "name": "sglang-exp",
+                        "uuid": "87654321-1234-4000-8000-1234567890ab",
+                        "model": "deepseek-exp",
+                        "state": "ready",
+                        "execution_mode": "sharded",
+                        "sharded": true,
+                        "in_flight": 0,
+                        "idle_for_s": 12,
+                        "shard_plan": {
+                            "runtime": "sglang",
+                            "experimental": true,
+                            "slices": [
+                                { "node": "local", "share_pct": 50.0 },
+                                { "node": "worker-a", "share_pct": 50.0 }
+                            ]
+                        }
+                    }
+                ]
+            })),
+            queue: Some(json!({ "models": {} })),
+            usage: None,
+        },
+        default_model: "auto".into(),
+        top_model_challenger: None,
+        configured_models: Vec::new(),
+        model_facets: Default::default(),
+        facet_leaders: Vec::new(),
+        default_harness: "auto".into(),
+        auto_pool: Vec::new(),
+        recommended_harness: None,
+        harnesses: Vec::new(),
+        secret_names: Vec::new(),
+    };
+
+    let wide = render_frame(&state, &data, 100);
+    assert!(wide.contains("[SHARDED]"));
+    assert!(wide.contains("[SHARDED:EXP]"));
+    assert!(wide.contains("local L0-47") && wide.contains("worker-a L48-63"));
+    for line in wide.lines() {
+        assert!(line.chars().count() <= 100);
+    }
+    let narrow = render_frame(&state, &data, 52);
+    for line in narrow.lines() {
+        assert!(line.chars().count() <= 52);
+    }
+}

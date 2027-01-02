@@ -14,7 +14,6 @@ use tokio::net::TcpListener;
 use super::e2e_tests::fake_binaries;
 use super::orchestrator::unload_sharded_slot;
 use super::tests::mk_node_cfg;
-use crate::cli_top::Snapshot;
 use crate::config::{Config, ExecutionMode, ModelSpec, SlotConfig};
 use crate::controller::Controller;
 use crate::events::EventBus;
@@ -25,8 +24,6 @@ use crate::node::{node_router, test_state_with_control_opts, NodeState};
 use crate::scheduler::Scheduler;
 use crate::state::AppState;
 use crate::task_holds::TaskHolds;
-use crate::tui::render::render_frame;
-use crate::tui::{TuiData, TuiState};
 use crate::usage::UsageDb;
 
 fn write_fake_gguf_with_block_count(path: &std::path::Path, arch: &str, block_count: u32) {
@@ -306,94 +303,6 @@ fn public_health_and_admin_views_expose_sharded_layers_without_leaking_endpoints
         h_b.abort();
         let _ = std::fs::remove_dir_all(&dir);
     });
-}
-
-#[test]
-fn tui_slots_tab_renders_width_bounded_sharded_and_experimental_badges() {
-    let state = TuiState::default();
-    let data = TuiData {
-        top: Snapshot {
-            health: Some(json!({ "status": "ok", "version": "0.40.0", "queued": 0 })),
-            slots: Some(json!({
-                "slots": [
-                    {
-                        "name": "cluster-sharded",
-                        "uuid": "12345678-1234-4000-8000-1234567890ab",
-                        "model": "giant-64l",
-                        "state": "ready",
-                        "execution_mode": "sharded",
-                        "sharded": true,
-                        "in_flight": 1,
-                        "idle_for_s": 0,
-                        "shard_plan": {
-                            "runtime": "llamacpp",
-                            "experimental": false,
-                            "total_layers": 64,
-                            "slices": [
-                                { "node": "local", "layer_start": 0, "layer_end": 47, "share_pct": 75.0 },
-                                { "node": "worker-a", "layer_start": 48, "layer_end": 63, "share_pct": 25.0 }
-                            ]
-                        }
-                    },
-                    {
-                        "name": "sglang-exp",
-                        "uuid": "87654321-1234-4000-8000-1234567890ab",
-                        "model": "deepseek-exp",
-                        "state": "ready",
-                        "execution_mode": "sharded",
-                        "sharded": true,
-                        "in_flight": 0,
-                        "idle_for_s": 12,
-                        "shard_plan": {
-                            "runtime": "sglang",
-                            "experimental": true,
-                            "slices": [
-                                { "node": "local", "share_pct": 50.0 },
-                                { "node": "worker-a", "share_pct": 50.0 }
-                            ]
-                        }
-                    }
-                ]
-            })),
-            queue: Some(json!({ "models": {} })),
-            usage: None,
-        },
-        default_model: "auto".into(),
-        top_model_challenger: None,
-        configured_models: Vec::new(),
-        model_facets: Default::default(),
-        facet_leaders: Vec::new(),
-        default_harness: "auto".into(),
-        auto_pool: Vec::new(),
-        recommended_harness: None,
-        harnesses: Vec::new(),
-        secret_names: Vec::new(),
-    };
-
-    let wide = render_frame(&state, &data, 100);
-    assert!(
-        wide.contains("[SHARDED]"),
-        "missing [SHARDED] in TUI:\n{wide}"
-    );
-    assert!(
-        wide.contains("[SHARDED:EXP]"),
-        "missing [SHARDED:EXP] in TUI:\n{wide}"
-    );
-    assert!(
-        wide.contains("local L0-47") && wide.contains("worker-a L48-63"),
-        "missing shard layer breakdown in TUI:\n{wide}"
-    );
-    for line in wide.lines() {
-        assert!(line.chars().count() <= 100);
-    }
-
-    let narrow = render_frame(&state, &data, 52);
-    for line in narrow.lines() {
-        assert!(
-            line.chars().count() <= 52,
-            "narrow TUI line overflowed 52 cols: '{line}'"
-        );
-    }
 }
 
 #[test]

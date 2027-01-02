@@ -15,7 +15,6 @@ use super::health::probe_active_worker_rpc_sessions;
 use super::m5_fixtures::{fake_m5_binaries, spawn_m5_worker, write_hw_fixture};
 use super::orchestrator::{load_sharded_slot, unload_sharded_slot};
 use super::tests::mk_node_cfg;
-use crate::cli_completions::render_completions;
 use crate::config::{Config, ModelSpec, SlotConfig};
 use crate::controller::Controller;
 use crate::http_client;
@@ -36,14 +35,6 @@ fn cli_contract_parses_allow_experimental_distributed_and_fails_closed_by_defaul
     let exp_args = parse_args(vec!["--allow-experimental-distributed".to_string()].into_iter())
         .expect("parse --allow-experimental-distributed");
     assert!(exp_args.allow_experimental_distributed);
-
-    for sh in ["bash", "zsh", "powershell"] {
-        let script = render_completions(sh).unwrap();
-        assert!(
-            script.contains("--allow-experimental-distributed"),
-            "{sh} completion missing --allow-experimental-distributed"
-        );
-    }
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

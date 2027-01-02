@@ -577,7 +577,7 @@ mod tests {
 /// environment variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, etc.)
 /// so tests and subprocesses invoked inside a parent `pre-push` or `pre-commit`
 /// hook never mutate or query the outer repository by mistake.
-pub(crate) fn isolated_git_cmd(repo: &Path) -> std::process::Command {
+pub fn isolated_git_cmd(repo: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     for k in [
         "GIT_DIR",

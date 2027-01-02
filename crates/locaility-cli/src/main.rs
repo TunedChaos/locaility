@@ -28,7 +28,7 @@ pub(crate) use locaility_domain::{
 };
 pub(crate) use locaility_server::{
     admin, admin_licenses, admin_plan, control, events, gateway_boot, inflight_cancel, lan, node,
-    node_staging, placement, runtime, state,
+    node_staging, placement, runtime, sharding, state,
 };
 
 use cli_entry::{default_state_dir, dispatch_mode, gateway_worker_threads};

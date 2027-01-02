@@ -223,4 +223,10 @@ fn locaility_server_and_cli_crates_retire_gateway() {
         !repo_root.join("gateway").join("Cargo.toml").exists(),
         "legacy gateway/ crate must be retired in favor of crates/locaility-server and crates/locaility-cli"
     );
+    let stability =
+        std::fs::read_to_string(repo_root.join("STABILITY.md")).expect("read STABILITY.md");
+    assert!(
+        !stability.contains("gateway/"),
+        "STABILITY.md must reference crates/* paths instead of retired gateway/ paths"
+    );
 }

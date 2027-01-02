@@ -227,7 +227,7 @@ pub fn list_for_node_base_fingerprint(
     Ok(out)
 }
 
-#[cfg(test)]
+#[doc(hidden)]
 pub fn list_for_node_fingerprint(
     conn: &Connection,
     node_id: &str,
