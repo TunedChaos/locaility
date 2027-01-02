@@ -10,23 +10,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::cli_ask::{ask_single, SingleAskParams};
 use crate::cli_run::default_log_path;
 use crate::error_slice::extract_errors;
+
+#[path = "cli_review_audit.rs"]
+pub(crate) mod audit;
 
 /// Markers on added lines are capped so the packet stays compact.
 const MARKER_CAP: usize = 30;
 /// The risk ask only sees at most this many diff lines.
-const RISK_DIFF_CAP: usize = 400;
-const RISK_MAX_TOKENS: u64 = 512;
+pub(crate) const RISK_DIFF_CAP: usize = 400;
+pub(crate) const RISK_MAX_TOKENS: u64 = 512;
 /// Marker text is trimmed to this many characters.
 const MARKER_TEXT_CAP: usize = 120;
 
-const REVIEW_USAGE: &str = "locaility review-packet [--base REF] [--out PATH] [--risk]
+const REVIEW_USAGE: &str = "locaility review-packet [--base REF] [--out PATH] [--audit auto|always|off] [--no-audit] [--author-model MODEL] [--risk]
 
-  --base REF    base ref to diff against (default: HEAD, i.e. uncommitted changes)
-  --out PATH    write the packet to PATH instead of stdout
-  --risk        ask the local model for a short risk summary of the diff";
+  --base REF            base ref to diff against (default: HEAD, i.e. uncommitted changes)
+  --out PATH            write the packet to PATH instead of stdout
+  --audit MODE          cross-model audit policy: auto (default), always, or off
+  --no-audit            shorthand for --audit off (pure deterministic packet)
+  --author-model MODEL  explicit author model name to exclude from critic selection
+  --risk                alias for --audit always (force local risk summary)";
 
 /// Run a git command with argument lists (never through a shell) inside `repo`.
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
@@ -234,70 +239,36 @@ fn run_log_section(state_dir: &Path) -> String {
     lines.join("\n")
 }
 
-/// Ask the local model (through the same path as llm-ask) for a short risk
-/// summary of a bounded diff. Never fails the packet: errors become a note.
+/// Ask a distinct local critic model for a short risk summary of a bounded diff.
+/// Never fails the packet: errors become a note.
+#[cfg(test)]
 fn fetch_risk_summary(state_dir: &Path, diff: &str) -> String {
-    let bounded: String = diff
-        .lines()
-        .take(RISK_DIFF_CAP)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let prompt = format!(
-        "You are preparing a review for a cloud reviewer. Summarize the risks in this diff in at most 6 short bullets: behavior changes, risky or untested areas, and anything the reviewer should check closely. If the diff is empty, say there is nothing to review.\n\n{bounded}"
-    );
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
-        Err(e) => return format!("risk summary unavailable: {e}"),
-    };
-    let params = SingleAskParams {
-        model: "auto".to_string(),
-        prompt,
-        system: None,
-        files: vec![],
-        max_tokens: Some(RISK_MAX_TOKENS),
-        temp: None,
-        json_mode: false,
-        tag: Some("review-packet".to_string()),
-        task: None,
-        tier: None,
-        agent: Some("review-packet".to_string()),
-        node: None,
-        slot: None,
-        strict_pin: false,
-        allow_swap: false,
-        optimize: None,
-        down: false,
-    };
-    match rt.block_on(ask_single(state_dir, params)) {
-        Ok(text) => {
-            let t = text.trim();
-            if t.is_empty() {
-                "risk summary unavailable: empty answer".to_string()
-            } else {
-                t.to_string()
-            }
-        }
-        Err(e) => format!("risk summary unavailable: {e}"),
+    match audit::run_packet_audit(
+        Path::new("."),
+        diff,
+        &[],
+        state_dir,
+        audit::AuditMode::Always,
+        None,
+    ) {
+        audit::PacketAuditOutcome::Executed { summary, .. }
+        | audit::PacketAuditOutcome::LegacyNote(summary) => summary,
+        _ => "risk summary unavailable: skipped".to_string(),
     }
 }
 
-/// Build the full markdown packet. `risk_text` is Some only when --risk was
-/// requested: either the model's summary or an "unavailable" note.
-pub(crate) fn build_packet(
+fn build_packet_inner(
     repo: &Path,
     base: &str,
     state_dir: &Path,
-    risk_text: Option<&str>,
+    diff: &str,
+    untracked: &[String],
+    audit_section: &str,
 ) -> Result<String, String> {
     let head = short_sha(repo, "HEAD")
         .map_err(|_| "repository has no commits; nothing to review".to_string())?;
     let base_sha = short_sha(repo, base)?;
     let stat = git(repo, &["diff", "--stat", base])?;
-    let diff = git(repo, &["diff", base])?;
-    let untracked = untracked(repo)?;
 
     let mut out = String::new();
     out.push_str("# Review packet\n\n");
@@ -320,7 +291,7 @@ pub(crate) fn build_packet(
         out.push_str("\nUntracked: none\n");
     } else {
         out.push_str("\nUntracked (added):\n");
-        for rel in &untracked {
+        for rel in untracked {
             let n = fs::read(repo.join(rel))
                 .map(|d| count_lines(&d))
                 .unwrap_or(0);
@@ -331,8 +302,8 @@ pub(crate) fn build_packet(
     out.push_str("\n## Last run (tests / clippy)\n\n");
     out.push_str(&run_log_section(state_dir));
 
-    let mut markers = scan_diff_markers(&diff);
-    for rel in &untracked {
+    let mut markers = scan_diff_markers(diff);
+    for rel in untracked {
         if markers.len() >= MARKER_CAP {
             break;
         }
@@ -350,47 +321,121 @@ pub(crate) fn build_packet(
         }
     }
 
-    if let Some(risk) = risk_text {
-        out.push_str("\n## Risk summary (local model)\n\n");
-        out.push_str(risk.trim());
-        out.push('\n');
+    if !audit_section.is_empty() {
+        out.push_str(audit_section);
     }
     Ok(out)
 }
 
-pub fn cmd_review_packet(argv: &[String], state_dir: &Path) -> i32 {
-    let mut base = "HEAD".to_string();
-    let mut out_path: Option<PathBuf> = None;
-    let mut risk = false;
+/// Build the full markdown packet with an optional pre-fetched risk text note.
+#[cfg(test)]
+pub(crate) fn build_packet(
+    repo: &Path,
+    base: &str,
+    state_dir: &Path,
+    risk_text: Option<&str>,
+) -> Result<String, String> {
+    let _ = short_sha(repo, "HEAD")
+        .map_err(|_| "repository has no commits; nothing to review".to_string())?;
+    let _ = short_sha(repo, base)?;
+    let diff = git(repo, &["diff", base])?;
+    let untracked = untracked(repo)?;
+    let section = risk_text
+        .map(|r| format!("\n## Risk summary (local model)\n\n{}\n", r.trim()))
+        .unwrap_or_default();
+    build_packet_inner(repo, base, state_dir, &diff, &untracked, &section)
+}
+
+/// Build the full markdown packet with adaptive author-distinct cross-model audit gating.
+pub(crate) fn build_packet_with_audit(
+    repo: &Path,
+    base: &str,
+    state_dir: &Path,
+    mode: audit::AuditMode,
+    explicit_author: Option<&str>,
+) -> Result<String, String> {
+    let _ = short_sha(repo, "HEAD")
+        .map_err(|_| "repository has no commits; nothing to review".to_string())?;
+    let _ = short_sha(repo, base)?;
+    let diff = git(repo, &["diff", base])?;
+    let untracked = untracked(repo)?;
+    let outcome =
+        audit::run_packet_audit(repo, &diff, &untracked, state_dir, mode, explicit_author);
+    let section = audit::render_audit_section(&outcome);
+    build_packet_inner(repo, base, state_dir, &diff, &untracked, &section)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReviewPacketArgs {
+    pub base: String,
+    pub out_path: Option<PathBuf>,
+    pub audit_mode: audit::AuditMode,
+    pub author_model: Option<String>,
+    pub show_help: bool,
+}
+
+pub(crate) fn parse_review_args(argv: &[String]) -> Result<ReviewPacketArgs, String> {
+    let mut args = ReviewPacketArgs {
+        base: "HEAD".to_string(),
+        out_path: None,
+        audit_mode: audit::AuditMode::Auto,
+        author_model: None,
+        show_help: false,
+    };
     let mut i = 0;
     while i < argv.len() {
-        match argv[i].as_str() {
+        let (flag, inline) = argv[i]
+            .split_once('=')
+            .map_or((argv[i].as_str(), None), |(k, v)| (k, Some(v)));
+        let next_val = |idx: &mut usize, name: &str| -> Result<String, String> {
+            if let Some(v) = inline {
+                return Ok(v.to_string());
+            }
+            *idx += 1;
+            argv.get(*idx)
+                .cloned()
+                .ok_or_else(|| format!("locaility review-packet: {name} needs a value"))
+        };
+        match flag {
             "-h" | "--help" => {
-                println!("{REVIEW_USAGE}");
-                return 0;
+                args.show_help = true;
+                return Ok(args);
             }
-            "--base" | "--out" => {
-                i += 1;
-                let val = match argv.get(i) {
-                    Some(v) => v.clone(),
-                    None => {
-                        eprintln!("locaility review-packet: {} needs a value", argv[i - 1]);
-                        return 2;
-                    }
-                };
-                if argv[i - 1] == "--base" {
-                    base = val;
-                } else {
-                    out_path = Some(PathBuf::from(val));
-                }
+            "--base" => args.base = next_val(&mut i, "--base")?,
+            "--out" => args.out_path = Some(PathBuf::from(next_val(&mut i, "--out")?)),
+            "--audit" => {
+                let raw = next_val(&mut i, "--audit")?;
+                args.audit_mode = audit::AuditMode::parse(&raw).ok_or_else(|| {
+                    format!(
+                        "locaility review-packet: invalid --audit '{raw}' (use auto, always, or off)"
+                    )
+                })?;
             }
-            "--risk" => risk = true,
+            "--no-audit" => args.audit_mode = audit::AuditMode::Off,
+            "--author-model" => args.author_model = Some(next_val(&mut i, "--author-model")?),
+            "--risk" => args.audit_mode = audit::AuditMode::Always,
             other => {
-                eprintln!("locaility review-packet: unknown option '{other}'\n{REVIEW_USAGE}");
-                return 2;
+                return Err(format!(
+                    "locaility review-packet: unknown option '{other}'\n{REVIEW_USAGE}"
+                ));
             }
         }
         i += 1;
+    }
+    Ok(args)
+}
+
+pub fn cmd_review_packet(argv: &[String], state_dir: &Path) -> i32 {
+    let parsed = match parse_review_args(argv) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
+    if parsed.show_help {
+        println!("{REVIEW_USAGE}");
+        return 0;
     }
     let repo = match std::env::current_dir() {
         Ok(d) => d,
@@ -399,25 +444,20 @@ pub fn cmd_review_packet(argv: &[String], state_dir: &Path) -> i32 {
             return 2;
         }
     };
-    // The risk ask needs the diff text; fetch it before building the packet so
-    // the model call happens once and its failure note lands in the packet.
-    let risk_text = if risk {
-        match git(&repo, &["diff", &base]) {
-            Ok(diff) => fetch_risk_summary(state_dir, &diff),
-            Err(e) => format!("risk summary unavailable: {e}"),
-        }
-    } else {
-        String::new()
-    };
-    let risk_ref = if risk { Some(risk_text.as_str()) } else { None };
-    let packet = match build_packet(&repo, &base, state_dir, risk_ref) {
+    let packet = match build_packet_with_audit(
+        &repo,
+        &parsed.base,
+        state_dir,
+        parsed.audit_mode,
+        parsed.author_model.as_deref(),
+    ) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("locaility review-packet: {e}");
             return 2;
         }
     };
-    match out_path {
+    match parsed.out_path {
         Some(p) => {
             if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
                 if let Err(e) = fs::create_dir_all(parent) {
@@ -460,6 +500,11 @@ mod tests {
         dir
     }
 
+    fn cleanup_test_dirs(dir: &Path, state: &Path) {
+        crate::scorecard::cache::invalidate_state_dir(state);
+        let _ = (fs::remove_dir_all(dir), fs::remove_dir_all(state));
+    }
+
     #[test]
     fn packet_lists_changed_staged_and_untracked_files() {
         let dir = init_repo("locaility-review-test");
@@ -480,8 +525,7 @@ mod tests {
         assert!(packet.contains("- new.txt:2: // TODO: fix later"));
         assert!(packet.contains("no saved run log"));
 
-        fs::remove_dir_all(&dir).unwrap();
-        fs::remove_dir_all(&state).unwrap();
+        cleanup_test_dirs(&dir, &state);
     }
 
     #[test]
@@ -490,8 +534,7 @@ mod tests {
         let state = unique_temp_dir("locaility-review-badstate");
         let err = build_packet(&dir, "no-such-ref", &state, None).unwrap_err();
         assert!(err.contains("unknown base ref"));
-        fs::remove_dir_all(&dir).unwrap();
-        fs::remove_dir_all(&state).unwrap();
+        cleanup_test_dirs(&dir, &state);
     }
 
     #[test]
@@ -509,7 +552,8 @@ mod tests {
         assert!(section.contains("python unittest: ran 7 tests, FAILED (failures=1)"));
         assert!(section.contains("errors in log (sliced):"));
         assert!(section.contains("error[E0308]"));
-        fs::remove_dir_all(&state).unwrap();
+        crate::scorecard::cache::invalidate_state_dir(&state);
+        let _ = fs::remove_dir_all(&state);
     }
 
     #[test]
@@ -525,8 +569,7 @@ mod tests {
         assert!(packet.contains("## Risk summary (local model)"));
         assert!(packet.contains("risk summary unavailable:"));
         assert!(packet.contains("- a.txt:3: unsafe_block();"));
-        fs::remove_dir_all(&dir).unwrap();
-        fs::remove_dir_all(&state).unwrap();
+        cleanup_test_dirs(&dir, &state);
     }
 
     #[test]
@@ -541,5 +584,160 @@ mod tests {
         assert!(markers[0].text.ends_with("..."));
         assert_eq!(markers[0].line, 1);
         assert_eq!(markers[29].line, 30);
+    }
+
+    #[test]
+    fn auto_audit_fast_exits_on_empty_docs_and_low_risk_diffs_without_gateway() {
+        let dir = init_repo("locaility-review-fastpath");
+        let state = unique_temp_dir("locaility-review-faststate");
+
+        // 1. Empty diff
+        let p_empty =
+            build_packet_with_audit(&dir, "HEAD", &state, audit::AuditMode::Auto, None).unwrap();
+        assert!(!p_empty.contains("## Cross-model audit"));
+
+        // 2. Pure markdown edit containing scary words
+        fs::write(dir.join("README.md"), "# Docs\nunsafe RwLock jwt_token\n").unwrap();
+        let p_docs =
+            build_packet_with_audit(&dir, "HEAD", &state, audit::AuditMode::Auto, None).unwrap();
+        assert!(!p_docs.contains("## Cross-model audit"));
+
+        cleanup_test_dirs(&dir, &state);
+    }
+
+    #[test]
+    fn auto_audit_infers_author_excludes_self_review_and_defers_cold_roi_swaps_to_cloud() {
+        let dir = init_repo("locaility-review-defer");
+        let state = unique_temp_dir("locaility-review-deferstate");
+
+        let cfg_val = serde_json::json!({
+            "runtime": "static",
+            "gateway": {"port": 9},
+            "slots": [
+                {"name": "gpu0", "device": "gpu", "memory_gib": 24.0},
+                {"name": "cpu0", "device": "cpu", "memory_gib": 32.0}
+            ],
+            "models": {
+                "qwen4": {"tier": "large", "memory_gib": 20.0, "roles": ["code"]},
+                "qwen-heavy-critic": {"tier": "large", "memory_gib": 28.0, "roles": ["critique"]}
+            }
+        });
+        fs::write(
+            state.join("config.json"),
+            serde_json::to_string_pretty(&cfg_val).unwrap(),
+        )
+        .unwrap();
+
+        // Seed usage table: qwen4 authored, followed by a prior unrelated review-packet row.
+        let conn = crate::scorecard::store::open_readwrite(&state).unwrap();
+        conn.execute_batch(&crate::usage::schema()).unwrap();
+        let now = crate::clock::utc_now_iso();
+        conn.execute(
+            "INSERT INTO usage (ts, kind, agent, tag, model, stream) VALUES (?1, 'local', 'every-code', 'coding', 'qwen4', 0)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO usage (ts, kind, agent, tag, model, stream) VALUES (?1, 'local', 'review-packet', 'review-packet-audit', 'qwen-heavy-critic', 0)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        drop(conn);
+
+        assert_eq!(
+            audit::infer_recent_author_model(&state, None).as_deref(),
+            Some("qwen4")
+        );
+
+        // Write a high-risk code diff (unsafe + auth + concurrency).
+        fs::write(
+            dir.join("auth.rs"),
+            "pub fn check() {\n    unsafe { std::ptr::null::<u8>() };\n    let _m = std::sync::Mutex::new(1);\n    let _ = \"jwt_token\";\n}\n",
+        )
+        .unwrap();
+        git(&dir, &["add", "auth.rs"]).unwrap();
+
+        // Cold 28 GiB CPU load exceeds direct cloud review ROI -> defers cleanly without network hang!
+        let packet =
+            build_packet_with_audit(&dir, "HEAD", &state, audit::AuditMode::Auto, None).unwrap();
+        assert!(packet.contains("## Cross-model audit (deferred to cloud reviewer)"));
+        assert!(packet.contains("author model: qwen4"));
+        assert!(packet.contains("unsafe_code"));
+        assert!(packet.contains("cold_swap_exceeds_cloud_roi"));
+
+        cleanup_test_dirs(&dir, &state);
+    }
+
+    #[test]
+    fn auto_audit_deduplicates_already_audited_code_tree_and_invalidates_on_edit() {
+        let dir = init_repo("locaility-review-dedup");
+        let state = unique_temp_dir("locaility-review-dedupstate");
+        fs::write(
+            state.join("config.json"),
+            "{\"runtime\":\"static\",\"gateway\":{\"port\":9}}",
+        )
+        .unwrap();
+
+        fs::write(dir.join("lib.rs"), "pub unsafe fn ptr_op() {}\n").unwrap();
+        let fp = crate::verify_receipt::compute_repo_code_fingerprint(&dir).unwrap();
+        crate::hooks::state::record_critic_audit(&state, &dir, &fp, "qwen-critic", Some("qwen4"));
+
+        let p1 =
+            build_packet_with_audit(&dir, "HEAD", &state, audit::AuditMode::Auto, None).unwrap();
+        assert!(
+            p1.contains("already audited by qwen-critic"),
+            "expected deduplication note in:\n{p1}"
+        );
+
+        // Editing code mutates fingerprint -> deduplication no longer suppresses audit assessment!
+        fs::write(
+            dir.join("lib.rs"),
+            "pub unsafe fn ptr_op() { let _x = 2; }\n",
+        )
+        .unwrap();
+        let p2 =
+            build_packet_with_audit(&dir, "HEAD", &state, audit::AuditMode::Auto, None).unwrap();
+        assert!(!p2.contains("already audited by qwen-critic"));
+
+        cleanup_test_dirs(&dir, &state);
+    }
+
+    #[test]
+    fn cli_flags_and_mcp_review_packet_support_audit_modes_and_legacy_risk_alias() {
+        let parsed_default = parse_review_args(&[]).unwrap();
+        assert_eq!(parsed_default.audit_mode, audit::AuditMode::Auto);
+
+        let parsed_risk = parse_review_args(&["--risk".into()]).unwrap();
+        assert_eq!(parsed_risk.audit_mode, audit::AuditMode::Always);
+
+        let parsed_off =
+            parse_review_args(&["--no-audit".into(), "--author-model".into(), "qwen4".into()])
+                .unwrap();
+        assert_eq!(parsed_off.audit_mode, audit::AuditMode::Off);
+        assert_eq!(parsed_off.author_model.as_deref(), Some("qwen4"));
+
+        let dir = init_repo("locaility-review-mcp");
+        let state = unique_temp_dir("locaility-review-mcpstate");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let resp = rt
+            .block_on(crate::mcp::tools_telemetry::call(
+                "locaility_telemetry",
+                &serde_json::json!({
+                    "action": "review_packet",
+                    "repo_dir": dir.to_string_lossy(),
+                    "audit": "off"
+                }),
+                &state,
+            ))
+            .unwrap();
+        assert_ne!(
+            resp.get("isError").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+
+        cleanup_test_dirs(&dir, &state);
     }
 }

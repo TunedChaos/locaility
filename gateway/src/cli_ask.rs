@@ -58,6 +58,7 @@ struct Step {
     system: Option<String>,
     max_tokens: Option<u64>,
     temp: Option<f64>,
+    role_tag: Option<String>,
 }
 
 pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
@@ -148,6 +149,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 system: s.get("system").and_then(Value::as_str).map(str::to_string),
                 max_tokens: s.get("max_tokens").and_then(Value::as_u64),
                 temp: s.get("temp").and_then(Value::as_f64),
+                role_tag: None,
             });
         }
         (out, ti)
@@ -166,6 +168,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
             system: None,
             max_tokens: None,
             temp: None,
+            role_tag: None,
         }];
         for (m, ins) in &opts.then_steps {
             out.push(Step {
@@ -174,6 +177,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 system: None,
                 max_tokens: None,
                 temp: None,
+                role_tag: None,
             });
         }
         (out, None)
@@ -241,12 +245,18 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                                     _ => ps.rationale.clone(),
                                 }
                             };
+                            let role_tag = matches!(
+                                ps.role.as_str(),
+                                "critique" | "render_critic"
+                            )
+                            .then(|| "critique".to_string());
                             Step {
                                 model: ps.model,
                                 prompt: step_prompt,
                                 system: None,
                                 max_tokens: None,
                                 temp: None,
+                                role_tag,
                             }
                         })
                         .collect();
@@ -368,7 +378,8 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 ("Authorization", "Bearer local".to_string()),
                 ("X-LOCAILITY-Agent", agent.clone()),
             ];
-            if let Some(t) = &opts.tag {
+            let eff_step_tag = st.role_tag.as_ref().or(opts.tag.as_ref());
+            if let Some(t) = eff_step_tag {
                 hdrs.push(("X-LOCAILITY-Tag", t.clone()));
             }
             if let Some(tk) = &opts.task {
@@ -431,7 +442,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     ts: Some(clock::utc_now_iso()),
                     kind: "local".to_string(),
                     agent: Some(agent.clone()),
-                    tag: opts.tag.clone(),
+                    tag: eff_step_tag.cloned(),
                     model: Some(resolved_model.clone()),
                     endpoint: Some("/v1/chat/completions".to_string()),
                     status: Some(status as i64),
@@ -488,6 +499,19 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 eprintln!(
                     "llm-ask: output was cut at the token limit; raise -t for a complete answer"
                 );
+            }
+            if st.role_tag.as_deref() == Some("critique") {
+                if let Ok(cwd) = std::env::current_dir() {
+                    let author_hint = (i > 0)
+                        .then(|| steps[0].model.as_str())
+                        .filter(|m| *m != resolved_model);
+                    crate::hooks::state::record_cwd_critic_audit(
+                        &default_state_dir,
+                        &cwd,
+                        &resolved_model,
+                        author_hint,
+                    );
+                }
             }
             outputs.push(answer);
         }

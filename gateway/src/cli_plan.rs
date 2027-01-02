@@ -164,6 +164,15 @@ pub(crate) async fn cmd_pick(
                 exp.routing_source
             );
             println!("  reason: {}", exp.reason);
+            if let Some(ref crit) = exp.recommended_critic {
+                println!(
+                    "  critic: {} ({})",
+                    crit,
+                    exp.critic_independence
+                        .as_deref()
+                        .unwrap_or("distinct_checkpoint")
+                );
+            }
             for a in &exp.arms {
                 println!(
                     "  - {:<16} node={:<12} tier={:<6} act={:>4.1}G  qual={:<20} mean={:.0}% lcb={:.0}% {:>5.1} tok/s swap={:.1}s cost=${:.4}{}",
@@ -214,8 +223,13 @@ pub(crate) async fn cmd_pick(
                 if json_out {
                     println!("{}", serde_json::to_string(&plan).unwrap_or_default());
                 } else {
+                    let trig_tag = plan
+                        .audit_trigger
+                        .as_deref()
+                        .map(|t| format!(", audit_trigger={t}"))
+                        .unwrap_or_default();
                     println!(
-                        "strategy: {} (task={}, tier={}, est={:.1}s)",
+                        "strategy: {} (task={}, tier={}, est={:.1}s{trig_tag})",
                         serde_json::to_value(plan.strategy)
                             .ok()
                             .and_then(|v| v.as_str().map(str::to_string))
@@ -230,8 +244,13 @@ pub(crate) async fn cmd_pick(
                             .as_deref()
                             .map(|h| format!(", harness={h}"))
                             .unwrap_or_default();
+                        let ind_tag = s
+                            .critic_independence
+                            .as_deref()
+                            .map(|ind| format!(", independence={ind}"))
+                            .unwrap_or_default();
                         println!(
-                            "  - {}: {} (slot={}, node={}, device={}{h_tag}) {}",
+                            "  - {}: {} (slot={}, node={}, device={}{h_tag}{ind_tag}) {}",
                             s.role,
                             s.model,
                             s.slot.as_deref().unwrap_or("none"),

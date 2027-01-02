@@ -19,7 +19,7 @@ mod tools_node;
 mod tools_plan;
 mod tools_profile;
 mod tools_rules;
-mod tools_telemetry;
+pub(crate) mod tools_telemetry;
 #[cfg(test)]
 mod v013_tests;
 

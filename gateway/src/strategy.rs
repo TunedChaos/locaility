@@ -20,13 +20,18 @@ use crate::strategy_history::ModelPerfStats;
 
 #[path = "strategy_creative.rs"]
 mod creative;
+#[path = "strategy_critic.rs"]
+pub(crate) mod critic;
 #[path = "strategy_proxy.rs"]
 mod proxy_resolve;
 #[path = "strategy_signals.rs"]
 mod signals;
 pub(crate) use proxy_resolve::resolve_auto_target_for_request;
 use signals::OVERHEAD_TOKENS;
-pub use signals::{analyze_prompt, analyze_request_body};
+pub use signals::{
+    analyze_prompt, analyze_request_body, assess_diff_audit_risk, assess_prompt_audit_risk,
+    AuditRiskAssessment,
+};
 
 const DEFAULT_TOK_S: f64 = 25.0;
 const DEFAULT_TTFT_MS: f64 = 600.0;
@@ -72,6 +77,8 @@ pub struct PlanStep {
     pub harness_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_cmd_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critic_independence: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -84,6 +91,8 @@ pub struct StrategyPlan {
     pub steps: Vec<PlanStep>,
     pub estimated_latency_s: f64,
     pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_trigger: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_source: Option<RoutingSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,10 +160,6 @@ fn model_swap_s(cfg: &Config, model: &str, would_swap: bool) -> f64 {
         })
         .unwrap_or(8.0);
     gib.max(1.0) * SWAP_SECONDS_PER_GIB
-}
-
-fn model_fits_context(spec: &ModelSpec, min_context: usize) -> bool {
-    min_context == 0 || spec.context.is_none_or(|c| c >= min_context)
 }
 
 fn round_1(v: f64) -> f64 {
@@ -259,6 +264,7 @@ pub fn select_plan(
                         harness: None,
                         harness_mode: None,
                         harness_cmd_hint: None,
+                        critic_independence: None,
                     });
                 }
             }
@@ -283,6 +289,7 @@ pub fn select_plan(
                         req.subtasks.len(),
                         topology
                     ),
+                    audit_trigger: None,
                     routing_source: None,
                     expected_cost_usd: None,
                     cloud_bypass: None,
@@ -331,19 +338,18 @@ pub fn select_plan(
     let primary_gen = expected_gen_s(history.get(&primary.model));
 
     // 2. Chained multi-model pass (`draft -> critique -> revise`) for complex
-    //    tasks when allowed and a distinct capable critic model is available
-    //    without thrashing a busy single slot.
-    let eff_allow_chain = req.allow_chain
-        || crate::optimization::resolve_optimization_policy(
-            cfg,
-            Some(&effective_task),
-            req.optimize,
-            crate::energy::ups::latest_ups_snapshot().on_battery_active,
-        )
-        .allow_auto_chain;
+    //    tasks when adaptive triggers or explicit `--allow-chain` / `accuracy`
+    //    justify a qualified, author-distinct critic model.
+    let policy = crate::optimization::resolve_optimization_policy(
+        cfg,
+        Some(&effective_task),
+        req.optimize,
+        crate::energy::ups::latest_ups_snapshot().on_battery_active,
+    );
+    let eff_allow_creative_chain = req.allow_chain || policy.allow_auto_chain;
 
     // 2a. Multi-role creative & 3D/DCC/shader/CAD render-critique pipeline.
-    if eff_allow_chain {
+    if eff_allow_creative_chain {
         if let Some(creative_plan) = creative::try_plan_creative_vlm_chain(
             cfg,
             slots,
@@ -362,174 +368,143 @@ pub fn select_plan(
         }
     }
 
-    if eff_allow_chain && (analysis.is_complex() || effective_tier == Tier::Large) {
-        let critic_candidates: Vec<(&String, &ModelSpec)> = cfg
-            .models
-            .iter()
-            .filter(|(name, spec)| {
-                name.as_str() != primary.model.as_str()
-                    && (!req.require_downloaded || is_downloaded(spec))
-                    && model_fits_context(spec, min_context)
-                    && slots.iter().any(|s| {
-                        s.node_healthy
-                            && s.memory_gib >= spec.memory_gib
-                            && crate::sched_nodes::pin_matches_slot(
-                                cfg,
-                                &s.name,
-                                s.norm_node(),
-                                &s.device,
-                                &s.node_tags,
-                                Some(spec),
-                            )
-                    })
-            })
-            .collect();
-
-        if !critic_candidates.is_empty() {
-            // Pick best critic: prefer warm-idle or empty-idle slot, then highest history score.
-            let best_critic = critic_candidates
-                .into_iter()
-                .map(|(name, spec)| {
-                    let warm = slots.iter().find(|s| {
-                        s.node_healthy
-                            && s.ready
-                            && !s.is_busy()
-                            && s.model.as_deref() == Some(name.as_str())
+    let is_complex_or_large = analysis.is_complex() || effective_tier == Tier::Large;
+    let prompt_risk = assess_prompt_audit_risk(&req.prompt, None, req.task.as_deref(), &analysis);
+    let state_dir_ref = primary_bctx.state_dir.as_deref();
+    if is_complex_or_large {
+        if let Some(chosen_critic) = critic::select_distinct_critic(
+            cfg,
+            slots,
+            is_downloaded,
+            state_dir_ref,
+            Some(primary.model.as_str()),
+            primary.slot.as_deref(),
+            effective_tier,
+            min_context,
+            req.require_downloaded,
+            req.allow_swap,
+            analysis.input_tokens.max(1024),
+            &history,
+            req.optimize,
+        ) {
+            let author_conf = critic::lookup_author_posterior_confidence(
+                cfg,
+                slots,
+                state_dir_ref,
+                &primary.model,
+                primary.slot.as_deref(),
+                effective_tier,
+            );
+            let gate = critic::evaluate_plan_audit_trigger(
+                cfg,
+                &policy,
+                req.allow_chain,
+                req.allow_swap,
+                is_complex_or_large,
+                primary.would_swap,
+                &prompt_risk,
+                author_conf,
+                primary.cloud_bypass,
+                &chosen_critic,
+            );
+            if gate.should_chain {
+                let primary_hint = Some(crate::profiles::plan_hint_for_model(
+                    cfg,
+                    None,
+                    &primary.model,
+                    Some(&effective_task),
+                ));
+                let critic_hint = Some(crate::profiles::plan_hint_for_model(
+                    cfg,
+                    None,
+                    &chosen_critic.model,
+                    Some("review"),
+                ));
+                let indep_str = Some(chosen_critic.independence.as_str().to_string());
+                let mut steps = vec![
+                    PlanStep {
+                        role: "draft".to_string(),
+                        model: primary.model.clone(),
+                        tier: primary.tier,
+                        node: primary.node.clone(),
+                        slot: primary.slot.clone(),
+                        device: primary_dev.clone(),
+                        subtask: None,
+                        would_swap: primary.would_swap,
+                        rationale: primary.reason.clone(),
+                        profile_hint: primary_hint.clone(),
+                        harness: None,
+                        harness_mode: None,
+                        harness_cmd_hint: None,
+                        critic_independence: None,
+                    },
+                    PlanStep {
+                        role: "critique".to_string(),
+                        model: chosen_critic.model.clone(),
+                        tier: chosen_critic.tier,
+                        node: chosen_critic.node.clone(),
+                        slot: chosen_critic.slot.clone(),
+                        device: chosen_critic.device.clone(),
+                        subtask: None,
+                        would_swap: chosen_critic.would_swap,
+                        rationale: chosen_critic.rationale.clone(),
+                        profile_hint: critic_hint,
+                        harness: None,
+                        harness_mode: None,
+                        harness_cmd_hint: None,
+                        critic_independence: indep_str,
+                    },
+                ];
+                let mut total_s =
+                    primary_swap + primary_gen + chosen_critic.est_load_s + chosen_critic.est_gen_s;
+                if matches!(effective_task.as_str(), "coding" | "reasoning" | "review") {
+                    steps.push(PlanStep {
+                        role: "revise".to_string(),
+                        model: primary.model.clone(),
+                        tier: primary.tier,
+                        node: primary.node.clone(),
+                        slot: primary.slot.clone(),
+                        device: primary_dev,
+                        subtask: None,
+                        would_swap: chosen_critic.evicts_primary,
+                        rationale: "primary model incorporates critique feedback".to_string(),
+                        profile_hint: primary_hint,
+                        harness: None,
+                        harness_mode: None,
+                        harness_cmd_hint: None,
+                        critic_independence: None,
                     });
-                    let empty = slots.iter().find(|s| {
-                        s.node_healthy
-                            && !s.is_busy()
-                            && s.model.is_none()
-                            && s.memory_gib >= spec.memory_gib
-                            && Some(s.name.as_str()) != primary.slot.as_deref()
-                    });
-                    let chosen = warm.or(empty);
-                    let swap_cost = if chosen.is_some() {
-                        0.0
-                    } else {
-                        model_swap_s(cfg, name, true)
-                    };
-                    let score = history
-                        .get(name.as_str())
-                        .map(ModelPerfStats::composite_score)
-                        .unwrap_or(0.0);
-                    let tier = selector::infer_tier(name, spec);
-                    (name, tier, chosen, swap_cost, score)
-                })
-                .min_by(|a, b| {
-                    a.3.total_cmp(&b.3)
-                        .then_with(|| b.4.total_cmp(&a.4))
-                        .then_with(|| a.0.cmp(b.0))
-                });
-
-            if let Some((critic_name, critic_tier, critic_slot, critic_swap, critic_score)) =
-                best_critic
-            {
-                let primary_score = history
-                    .get(&primary.model)
-                    .map(ModelPerfStats::composite_score)
-                    .unwrap_or(0.0);
-                let quality_gain = (critic_score - primary_score).max(0.10);
-                let no_eviction = critic_slot.is_some() && !primary.would_swap;
-                let swap_justified = req.allow_swap && (quality_gain * 80.0 >= critic_swap);
-                if no_eviction || swap_justified {
-                    let critic_gen = expected_gen_s(history.get(critic_name.as_str()));
-                    let primary_hint = Some(crate::profiles::plan_hint_for_model(
-                        cfg,
-                        None,
-                        &primary.model,
-                        Some(&effective_task),
-                    ));
-                    let critic_hint = Some(crate::profiles::plan_hint_for_model(
-                        cfg,
-                        None,
-                        critic_name,
-                        Some("review"),
-                    ));
-                    let mut steps = vec![
-                        PlanStep {
-                            role: "draft".to_string(),
-                            model: primary.model.clone(),
-                            tier: primary.tier,
-                            node: primary.node.clone(),
-                            slot: primary.slot.clone(),
-                            device: primary_dev.clone(),
-                            subtask: None,
-                            would_swap: primary.would_swap,
-                            rationale: primary.reason.clone(),
-                            profile_hint: primary_hint.clone(),
-                            harness: None,
-                            harness_mode: None,
-                            harness_cmd_hint: None,
-                        },
-                        PlanStep {
-                            role: "critique".to_string(),
-                            model: critic_name.clone(),
-                            tier: critic_tier,
-                            node: critic_slot.map(|s| s.norm_node().to_string()),
-                            slot: critic_slot.map(|s| s.name.clone()),
-                            device: critic_slot.map(|s| s.device.clone()),
-                            subtask: None,
-                            would_swap: critic_slot.is_none(),
-                            rationale: if critic_slot.is_some() {
-                                "distinct critic model runs on idle slot without eviction"
-                                    .to_string()
-                            } else {
-                                "distinct critic model swaps in because quality gain justifies swap"
-                                    .to_string()
-                            },
-                            profile_hint: critic_hint,
-                            harness: None,
-                            harness_mode: None,
-                            harness_cmd_hint: None,
-                        },
-                    ];
-                    let mut total_s = primary_swap + primary_gen + critic_swap + critic_gen;
-                    if matches!(effective_task.as_str(), "coding" | "reasoning" | "review") {
-                        steps.push(PlanStep {
-                            role: "revise".to_string(),
-                            model: primary.model.clone(),
-                            tier: primary.tier,
-                            node: primary.node.clone(),
-                            slot: primary.slot.clone(),
-                            device: primary_dev,
-                            subtask: None,
-                            would_swap: critic_slot.is_none(),
-                            rationale: "primary model incorporates critique feedback".to_string(),
-                            profile_hint: primary_hint,
-                            harness: None,
-                            harness_mode: None,
-                            harness_cmd_hint: None,
-                        });
-                        total_s += primary_gen
-                            + if critic_slot.is_none() {
-                                primary_swap
-                            } else {
-                                0.0
-                            };
-                    }
-                    return Ok(StrategyPlan {
-                        strategy: ExecutionStrategy::Chain,
-                        inferred_task: effective_task,
-                        inferred_tier: effective_tier,
-                        min_context_tokens: min_context,
-                        signals: analysis.signals,
-                        steps,
-                        estimated_latency_s: round_1(total_s),
-                        rationale: if no_eviction {
-                            "multi-model draft/critique chain using concurrent capacity without eviction"
-                                .to_string()
+                    total_s += primary_gen
+                        + if chosen_critic.evicts_primary {
+                            model_swap_s(cfg, &primary.model, true)
                         } else {
-                            "multi-model draft/critique chain justified by quality gain over swap cost"
-                                .to_string()
-                        },
-                        routing_source: primary.routing_source,
-                        expected_cost_usd: primary.expected_cost_usd,
-                        cloud_bypass: primary.cloud_bypass,
-                        recommended_harness_install: None,
-                        recommended_bridge_install: None,
-                    });
+                            0.0
+                        };
                 }
+                let trig_label = gate
+                    .trigger_code
+                    .as_deref()
+                    .unwrap_or("explicit_allow_chain");
+                return Ok(StrategyPlan {
+                    strategy: ExecutionStrategy::Chain,
+                    inferred_task: effective_task,
+                    inferred_tier: effective_tier,
+                    min_context_tokens: min_context,
+                    signals: analysis.signals,
+                    steps,
+                    estimated_latency_s: round_1(total_s),
+                    rationale: format!(
+                        "multi-model draft/critique chain ({}, trigger={})",
+                        chosen_critic.independence.as_str(),
+                        trig_label
+                    ),
+                    audit_trigger: gate.trigger_code,
+                    routing_source: primary.routing_source,
+                    expected_cost_usd: primary.expected_cost_usd,
+                    cloud_bypass: primary.cloud_bypass,
+                    recommended_harness_install: None,
+                    recommended_bridge_install: None,
+                });
             }
         }
     }
@@ -565,9 +540,11 @@ pub fn select_plan(
             harness: None,
             harness_mode: None,
             harness_cmd_hint: None,
+            critic_independence: None,
         }],
         estimated_latency_s: round_1(primary_swap + primary_gen),
         rationale: primary.reason,
+        audit_trigger: None,
         routing_source: primary.routing_source,
         expected_cost_usd: primary.expected_cost_usd,
         cloud_bypass: primary.cloud_bypass,

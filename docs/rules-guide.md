@@ -63,7 +63,7 @@ When the local fix-round cap is hit, escalation to cloud carries a short failure
 Examine every unique prompt before executing; do not carry over the previous prompt's model choice by inertia.
 
 - **Step 0, deterministic tools first (0 tokens).** Before calling any LLM, use shell or code tools for mechanical checks: exit codes, `rg`/`grep`, `git diff`, linters, parsers. A log check that `rg` answers does not need a model.
-- **Step 1, right-size the local model tier and strategy per step.** Match subtask complexity and context length to tier: `small` (~4B to 12B) for log triage, error extraction, classification, formatting, short summaries; `medium` (~13B to 24B) for general prose and medium edits; `large` (~27B to 35B+) for complex coding, debugging, reasoning, and critique. Pick with `llm-use pick <task>` (add `--plan`, `--prompt`, `--ctx`, `--subtasks`, or `--allow-chain` for automatic `single-small` / `single-large` / `chain` / `parallel` strategy selection backed by `locaility.db` history), `llm-ask auto --task <task>` (or `--plan` / `--allow-chain`), or `llm-use plan-task` / `locaility_plan` for GPU/CPU and multi-node per-subtask placement; consult `llm-use list`, `llm-find installed`, and `llm-find need <workload>`.
+- **Step 1, right-size the local model tier and strategy per step.** Match subtask complexity and context length to tier: `small` (~4B to 12B) for log triage, error extraction, classification, formatting, short summaries; `medium` (~13B to 24B) for general prose and medium edits; `large` (~27B to 35B+) for complex coding, debugging, reasoning, and critique. Pick with `llm-use pick <task>` (add `--plan`, `--prompt`, `--ctx`, `--subtasks`, or `--allow-chain` for automatic `single-small` / `single-large` / `chain` / `parallel` strategy selection backed by `locaility.db` history and scorecards), `llm-ask auto --task <task>` (or `--plan` / `--allow-chain`), or `llm-use plan-task` / `locaility_plan` for GPU/CPU and multi-node per-subtask placement; consult `llm-use list`, `llm-find installed`, and `llm-find need <workload>`. In default `balanced` mode (`router.auto_audit_enabled = true`), `select_plan` adaptively upgrades complex/`Large` coding tasks to a `draft -> critique -> revise` chain using a distinct, text-capable, tier-qualified critic model (preferring cross-family or distinct checkpoints over same-base LoRA adapters via `router.critic_diversity_bonus`) whenever a secondary critic slot is already warm without eviction, when the prompt carries high-risk signals (`unsafe`, auth/security, concurrency, architecture/migrations), or when the author model's empirical posterior confidence is below `router.audit_confidence_threshold` (`0.88`) and the critic beats direct cloud review ROI.
 - **Step 2, respect slot topology and swap cost.** On multi-slot setups, route small steps to a warm or empty small slot without disturbing loaded larger models. On single-slot setups, reuse an already-loaded model rather than evicting it for one tiny check; prefer a small fast model when slots are empty. `llm-use pick --json` and `locaility_pick` report live `node`, `slot`, `in_flight`, `max_concurrency`, `busy`, and `parallel_ready` hints across healthy nodes while enforcing model `pin` rules; run subtasks concurrently across idle slots/nodes only when they are genuinely independent with settled interfaces and disjoint files (for example standalone docs, log triage, or diff review of finished code), and never split coupled code+docs work or overlapping files.
 - **Step 3, remote cloud only when needed.** Hand text/code generation and heavy log reading to local models unless an exception applies or the step needs judgment local models cannot provide. Each local step returns only its result or a bounded diff/summary, never raw logs or the whole context.
 
@@ -75,20 +75,23 @@ Verify the cloud model and effort level fit the step. Use a lighter/faster cloud
 
 ## Review packet workflow
 
-For code review, run `locaility review-packet` in the repo first. It prints one compact markdown packet:
+For code review, run `locaility review-packet` in the repo first (or call MCP `locaility_telemetry` with `action: "review_packet"`). It prints one compact markdown packet:
 
 - Changed files with diff stats (staged, unstaged, and untracked files).
 - The last saved run's test/clippy results from `<state-dir>/logs/last-run.log`.
 - TODO/FIXME/unsafe markers on added lines.
-- Optionally a local-model risk summary of the diff (`--risk`, diff bounded to 400 lines).
+- An adaptive author-distinct cross-model diff audit (`--audit auto`, default, diff bounded to 400 lines) when code changes trigger high-risk signals (`unsafe`, security/auth, concurrency, `>= 4` changed code files, or `>= 180` added code lines), when the inferred author model's empirical posterior confidence is below `router.audit_confidence_threshold`, or when a qualified distinct critic is already warm on an idle slot.
 
 Flags:
 
 - `--base REF`: base ref to diff against (default: HEAD, i.e. uncommitted changes). Use it to review a branch against its base.
 - `--out PATH`: write the packet to PATH instead of stdout, for handing off to another agent or session.
-- `--risk`: ask the local model for a short risk summary.
+- `--audit auto|always|off`: cross-model audit policy (default: `auto`). In `auto` mode, empty diffs, docs-only diffs, low-risk diffs, `speed`/`cost`/`eco` profiles, and code trees already audited by a local critic finish in `0` LLM tokens; if a cold critic swap would exceed direct cloud review ROI, the packet skips the cold load and emits a deterministic `Cross-model audit (deferred to cloud reviewer)` focus block instead.
+- `--no-audit`: shorthand for `--audit off` (pure deterministic packet).
+- `--author-model MODEL`: explicit author model override to exclude from critic selection (otherwise inferred from recent non-critic `usage` history or `hook-state.json`).
+- `--risk`: backward-compatible alias for `--audit always`.
 
-The cloud reviewer reads the packet plus targeted hunks instead of whole files: use the packet to decide which files matter, then fetch only those diffs (`git diff <base> -- <path>`) or small line ranges. If the risk summary is unavailable (no local model, gateway down), the packet says so and everything else still works; fall back to reading the targeted hunks directly.
+The cloud reviewer reads the packet plus targeted hunks instead of whole files: use the packet to decide which files matter, then fetch only those diffs (`git diff <base> -- <path>`) or small line ranges. If the local audit is deferred or unavailable (no distinct qualified local model, cold swap exceeds cloud ROI, or gateway down), the packet notes why and everything else still works; read the targeted hunks directly.
 
 ## Heavy jobs and task holds
 
