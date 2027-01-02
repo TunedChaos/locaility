@@ -12,7 +12,6 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::cli_kit::load_config_json;
-use crate::cli_use::gateway_url;
 use crate::config::Config;
 use crate::selector;
 use crate::setup::enforce::{resolve_hooks_policy, EnforcementLevel};
@@ -20,16 +19,23 @@ use crate::version;
 
 use super::adapters::{encode_pre_tool, format_non_pre_tool, HookFormat, PreToolOutcome};
 use super::guards;
-use super::probe::{probe_gateway_reachable, probe_live_slots, sync_get_json};
+use super::probe::probe_live_slots;
+#[cfg(test)]
 pub use super::state::record_pick_consultation;
-use super::state::{load_store, now_unix, save_store, session_id_from, GLOBAL_PICK_TTL_SECS};
+use super::state::{
+    claim_unclaimed_global_pick, load_store, now_unix, save_store, session_id_from,
+};
+pub use super::state::{extract_planned_steps, record_pick_plan};
+use super::subagent::{self, SubagentGateVerdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
     SessionStart,
+    SubagentStart,
     PreInvocation,
     PreToolUse,
     PostToolUse,
+    SubagentStop,
     Stop,
 }
 
@@ -37,6 +43,7 @@ impl HookEvent {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "session-start" | "sessionstart" => Some(Self::SessionStart),
+            "subagent-start" | "subagentstart" => Some(Self::SubagentStart),
             "pre-invocation" | "preinvocation" | "user-prompt-submit" | "userpromptsubmit"
             | "beforesubmitprompt" => Some(Self::PreInvocation),
             "pre-tool-use"
@@ -47,6 +54,7 @@ impl HookEvent {
             "post-tool-use" | "posttooluse" | "aftertool" | "afterfileedit" => {
                 Some(Self::PostToolUse)
             }
+            "subagent-stop" | "subagentstop" => Some(Self::SubagentStop),
             "stop" => Some(Self::Stop),
             _ => None,
         }
@@ -55,9 +63,11 @@ impl HookEvent {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SessionStart => "session-start",
+            Self::SubagentStart => "subagent-start",
             Self::PreInvocation => "pre-invocation",
             Self::PreToolUse => "pre-tool-use",
             Self::PostToolUse => "post-tool-use",
+            Self::SubagentStop => "subagent-stop",
             Self::Stop => "stop",
         }
     }
@@ -116,11 +126,17 @@ pub fn evaluate_hook_formatted(
         HookEvent::SessionStart => {
             format_non_pre_tool(format, event, eval_session_start(state_dir))
         }
+        HookEvent::SubagentStart => format_non_pre_tool(
+            format,
+            event,
+            subagent::eval_subagent_start(format, payload, state_dir, &policy),
+        ),
         HookEvent::PreInvocation => {
             format_non_pre_tool(format, event, eval_pre_invocation(payload, state_dir))
         }
         HookEvent::PreToolUse => {
-            let outcome = decide_pre_tool_outcome(payload, state_dir, &raw_cfg, opts, None, None);
+            let outcome =
+                decide_pre_tool_outcome(format, payload, state_dir, &raw_cfg, opts, None, None);
             encode_pre_tool(format, &outcome)
         }
         HookEvent::PostToolUse => {
@@ -131,7 +147,11 @@ pub fn evaluate_hook_formatted(
                 json!({})
             }
         }
-        HookEvent::Stop => format_non_pre_tool(format, event, eval_stop(state_dir)),
+        HookEvent::SubagentStop | HookEvent::Stop => format_non_pre_tool(
+            format,
+            event,
+            subagent::eval_stop_or_subagent_stop(event, payload, state_dir, &policy, opts),
+        ),
     }
 }
 
@@ -299,6 +319,7 @@ pub(crate) fn tool_input_from(payload: &Value) -> &Value {
 /// Optional extra per-conversation state merged from Antigravity's scratch state.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ExtraSessionFlags {
+    pub is_subagent: bool,
     pub local_pass_ran: bool,
     pub pick_consulted: bool,
     pub cloud_bypass: bool,
@@ -311,6 +332,7 @@ pub(crate) struct ExtraSessionFlags {
 /// Single source of truth for `PreToolUse` / `BeforeTool` enforcement and
 /// fail-safe escape hatches across all supported harnesses.
 pub(crate) fn decide_pre_tool_outcome(
+    format: HookFormat,
     payload: &Value,
     state_dir: &Path,
     raw_cfg: &Value,
@@ -429,22 +451,47 @@ pub(crate) fn decide_pre_tool_outcome(
     // 3. Local delegation gates (subject to escape hatches and gateway reachability).
     let mut store = load_store(state_dir);
     let now = now_unix();
-    let recent_global_pick = store.last_global_pick_at > 0
-        && now.saturating_sub(store.last_global_pick_at) <= GLOBAL_PICK_TTL_SECS;
+    let sess_pre = store.sessions.get(&sid).cloned().unwrap_or_default();
+    let is_sub =
+        sess_pre.is_subagent || extra.is_subagent || subagent::payload_marks_subagent(payload);
+    let (claimed_pick, claimed_bypass, claim_dirty) =
+        claim_unclaimed_global_pick(&mut store, &sid, is_sub, now);
+    if claim_dirty {
+        save_store(state_dir, &mut store);
+    }
     let sess = store.sessions.get(&sid).cloned().unwrap_or_default();
     let cloud_bypass = payload.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
         || sess.cloud_bypass
         || extra.cloud_bypass
-        || (recent_global_pick && store.last_global_cloud_bypass);
+        || claimed_bypass;
     let retries_exhausted =
         sess.local_exec_attempts.max(extra.local_exec_attempts) >= policy.max_rounds;
     let local_pass_ran = sess.local_pass_ran || extra.local_pass_ran;
     let pick_consulted =
-        local_pass_ran || sess.pick_consulted || extra.pick_consulted || recent_global_pick;
+        local_pass_ran || sess.pick_consulted || extra.pick_consulted || claimed_pick;
 
     let mut candidate: Option<(&'static str, String)> = None;
 
-    if !cloud_bypass {
+    match subagent::evaluate_pre_tool_subagent(
+        format,
+        tool,
+        input,
+        payload,
+        state_dir,
+        &sid,
+        &policy,
+        pick_consulted,
+        cloud_bypass,
+        &sess.incapable_defined_subagents,
+    ) {
+        SubagentGateVerdict::Immediate(outcome) => return outcome,
+        SubagentGateVerdict::DelegationViolation { rule, reason } => {
+            candidate = Some((rule, reason));
+        }
+        SubagentGateVerdict::NotSubagentTool => {}
+    }
+
+    if candidate.is_none() && !cloud_bypass {
         if let Some(cmd) = guards::extract_shell_command_any(tool, input, payload) {
             if let Some(reason) = guards::unwrapped_heavy_shell_cmd(cmd) {
                 candidate = Some(("unwrapped_heavy_cmd", reason));
@@ -459,14 +506,18 @@ pub(crate) fn decide_pre_tool_outcome(
                 && guards::is_code_path(path)
             {
                 let lines = guards::count_written_lines(input);
+                let cumulative_lines = sess
+                    .dirty_code_lines
+                    .max(extra.dirty_code_lines)
+                    .saturating_add(lines);
                 if policy.max_direct_edit_lines > 0
-                    && lines > policy.max_direct_edit_lines
+                    && cumulative_lines > policy.max_direct_edit_lines
                     && !local_pass_ran
                 {
                     candidate = Some((
                         "large_direct_edit",
                         format!(
-                            "LocAIlity rule: direct code edit of {lines} lines to '{path}' exceeds threshold ({}) without a prior local pass in this session. Consult 'llm-use pick code' / MCP 'locaility_pick' and run a local pass ('llm-ask <model>' / 'locaility_ask' / 'opencode run') or record 'llm-ask skip --agent <name> --reason <reason>' first.",
+                            "LocAIlity rule: direct code edit of {lines} line(s) ({cumulative_lines} cumulative session line(s)) to '{path}' exceeds threshold ({}) without a prior local pass in this session. Consult 'llm-use pick code' / MCP 'locaility_pick' and run a local pass ('llm-ask <model>' / 'locaility_ask' / 'locaility harness run') or record 'llm-ask skip --agent <name> --reason <reason>' first.",
                             policy.max_direct_edit_lines
                         ),
                     ));
@@ -492,10 +543,7 @@ pub(crate) fn decide_pre_tool_outcome(
     };
 
     // Mandatory Escape Hatch: fail open with a single concise stderr warning when gateway is offline.
-    let gateway_online = opts.gateway_online_override.unwrap_or_else(|| {
-        let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
-        probe_gateway_reachable(&cfg)
-    });
+    let gateway_online = subagent::gateway_online_for_hook(state_dir, opts);
     if !gateway_online {
         let entry = store.sessions.entry(sid).or_default();
         if !entry.warned_offline {
@@ -535,8 +583,31 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
     let (tool, input) = guards::unwrap_mcp_call(raw_tool, raw_input);
     let sid = session_id_from(payload);
     let mut store = load_store(state_dir);
+    let mut claim_store_changed = false;
+    let is_sub_payload = subagent::payload_marks_subagent(payload);
+    let fresh_steps = if matches!(
+        tool,
+        "locaility_pick" | "locaility_plan" | "locaility_profile"
+    ) && !is_sub_payload
+        && store.last_global_pick_claimed_by.is_none()
+    {
+        store.last_global_pick_claimed_by = Some(sid.clone());
+        claim_store_changed = true;
+        store.last_global_planned_steps.clone()
+    } else {
+        Vec::new()
+    };
     let entry = store.sessions.entry(sid.clone()).or_default();
-    let mut changed = false;
+    let mut changed = claim_store_changed;
+    if !fresh_steps.is_empty() {
+        entry.planned_steps = fresh_steps;
+        entry.spawned_subagent_seq = 0;
+        changed = true;
+    }
+    if is_sub_payload && !entry.is_subagent {
+        entry.is_subagent = true;
+        changed = true;
+    }
 
     if payload.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
         || input.get("cloud_bypass").and_then(Value::as_bool) == Some(true)
@@ -554,6 +625,11 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
             || lower.contains("locaility review-packet")
         {
             entry.pick_consulted = true;
+            entry.spawned_subagent_seq = 0;
+            changed = true;
+        }
+        if lower.contains("llm-use run") {
+            entry.local_run_ran = true;
             changed = true;
         }
         if lower.contains("llm-ask skip") {
@@ -608,8 +684,16 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
             entry.active_model = Some(model.to_string());
         }
         changed = true;
+    } else if tool == "locaility_run" {
+        entry.local_run_ran = true;
+        changed = true;
     } else if tool == "locaility_unload" {
         entry.active_model = None;
+        changed = true;
+    }
+
+    if subagent::record_post_tool_subagent_def(tool, input, &mut entry.incapable_defined_subagents)
+    {
         changed = true;
     }
 
@@ -645,100 +729,5 @@ pub(crate) fn eval_post_tool_use(payload: &Value, state_dir: &Path) -> Value {
         "continue": true,
         "session_id": sid,
         "session_state": snapshot,
-    })
-}
-
-pub(super) struct StopProbe {
-    pub idle_models: Vec<String>,
-    pub busy_slots: usize,
-    pub waiting_total: u64,
-    pub task_queue_len: usize,
-}
-
-pub(super) fn inspect_gateway_stop(state_dir: &Path) -> Option<StopProbe> {
-    let cfg = Config::load(&state_dir.join("config.json")).unwrap_or_default();
-    let base = gateway_url(&cfg);
-    let token = std::env::var(&cfg.gateway.admin_token_env)
-        .ok()
-        .filter(|s| !s.is_empty());
-    let slots_val = sync_get_json(&base, "/admin/slots", token.as_deref())?;
-    let queue_val = sync_get_json(&base, "/admin/queue", token.as_deref());
-    let waiting_total: u64 = queue_val
-        .as_ref()
-        .and_then(|q| q.get("models"))
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.values()
-                .filter_map(|v| v.get("waiting").and_then(Value::as_u64))
-                .sum()
-        })
-        .unwrap_or(0);
-    let task_queue_len = queue_val
-        .as_ref()
-        .and_then(|q| q.get("task_queue"))
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-
-    let mut idle_models = Vec::new();
-    let mut busy_slots = 0usize;
-    if let Some(arr) = slots_val.get("slots").and_then(Value::as_array) {
-        for s in arr {
-            let state = s.get("state").and_then(Value::as_str).unwrap_or("");
-            let in_flight = s.get("in_flight").and_then(Value::as_u64).unwrap_or(0);
-            if in_flight > 0 {
-                busy_slots += 1;
-            } else if state == "ready" {
-                if let Some(m) = s.get("model").and_then(Value::as_str) {
-                    idle_models.push(m.to_string());
-                }
-            }
-        }
-    }
-    Some(StopProbe {
-        idle_models,
-        busy_slots,
-        waiting_total,
-        task_queue_len,
-    })
-}
-
-fn eval_stop(state_dir: &Path) -> Value {
-    let Some(probe) = inspect_gateway_stop(state_dir) else {
-        return json!({
-            "event": HookEvent::Stop.as_str(),
-            "decision": "allow",
-            "continue": true,
-            "gateway_online": false,
-            "idle_models": [],
-        });
-    };
-
-    if !probe.idle_models.is_empty()
-        && probe.busy_slots == 0
-        && probe.waiting_total == 0
-        && probe.task_queue_len == 0
-    {
-        let joined = probe.idle_models.join(", ");
-        return json!({
-            "event": HookEvent::Stop.as_str(),
-            "decision": "remind",
-            "continue": true,
-            "gateway_online": true,
-            "idle_models": probe.idle_models,
-            "additionalContext": format!(
-                "Reminder: idle local model(s) loaded ({joined}) with an empty queue. Run 'llm-use down' unless another queued task needs them immediately."
-            ),
-        });
-    }
-
-    json!({
-        "event": HookEvent::Stop.as_str(),
-        "decision": "allow",
-        "continue": true,
-        "gateway_online": true,
-        "idle_models": probe.idle_models,
-        "busy_slots": probe.busy_slots,
-        "waiting": probe.waiting_total,
     })
 }

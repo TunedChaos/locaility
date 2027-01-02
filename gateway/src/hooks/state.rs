@@ -27,6 +27,17 @@ pub struct AuditedTreeRecord {
     pub recorded_at: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedSubagentStep {
+    pub model: String,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub slot: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionState {
     #[serde(default)]
@@ -52,6 +63,18 @@ pub struct SessionState {
     #[serde(default)]
     pub reminded_major_change: bool,
     #[serde(default)]
+    pub is_subagent: bool,
+    #[serde(default)]
+    pub local_run_ran: bool,
+    #[serde(default)]
+    pub subagent_stop_reminded: bool,
+    #[serde(default)]
+    pub incapable_defined_subagents: Vec<String>,
+    #[serde(default)]
+    pub planned_steps: Vec<PlannedSubagentStep>,
+    #[serde(default)]
+    pub spawned_subagent_seq: usize,
+    #[serde(default)]
     pub updated_at: u64,
 }
 
@@ -65,6 +88,10 @@ pub(super) struct HookStore {
     pub last_global_pick_at: u64,
     #[serde(default)]
     pub last_global_cloud_bypass: bool,
+    #[serde(default)]
+    pub last_global_pick_claimed_by: Option<String>,
+    #[serde(default)]
+    pub last_global_planned_steps: Vec<PlannedSubagentStep>,
 }
 
 pub(super) fn now_unix() -> u64 {
@@ -75,7 +102,7 @@ pub(super) fn now_unix() -> u64 {
 }
 
 pub(crate) fn session_id_from(payload: &Value) -> String {
-    payload
+    let base = payload
         .get("session_id")
         .or_else(|| payload.get("sessionId"))
         .or_else(|| payload.get("conversation_id"))
@@ -83,8 +110,18 @@ pub(crate) fn session_id_from(payload: &Value) -> String {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("default")
-        .to_string()
+        .unwrap_or("default");
+    let sub = payload
+        .get("agent_id")
+        .or_else(|| payload.get("subagent_id"))
+        .or_else(|| payload.get("agentId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match sub {
+        Some(aid) => format!("{base}::agent:{aid}"),
+        None => base.to_string(),
+    }
 }
 
 pub(super) fn load_store(state_dir: &Path) -> HookStore {
@@ -127,22 +164,138 @@ pub(super) fn save_store(state_dir: &Path, store: &mut HookStore) {
     }
 }
 
-/// Record an MCP `locaility_pick` / `locaility_plan` consultation (and optional
-/// `cloud_bypass: true` recommendation) directly in `hook-state.json` so hooks
-/// honor routing consultations even when a client omits `PostToolUse` on MCP.
-pub fn record_pick_consultation(state_dir: &Path, cloud_bypass: bool) {
+/// Extract ordered `(model, node, slot, role)` placement targets from a
+/// serialized `locaility_pick` / `locaility_plan` / `/admin/plan` JSON payload.
+pub fn extract_planned_steps(val: &Value) -> Vec<PlannedSubagentStep> {
+    for arr_key in ["steps", "placements"] {
+        if let Some(arr) = val.get(arr_key).and_then(Value::as_array) {
+            let steps: Vec<PlannedSubagentStep> = arr
+                .iter()
+                .filter_map(|item| {
+                    let model = item
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?
+                        .to_string();
+                    let node = item
+                        .get("node")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let slot = item
+                        .get("slot")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let role = item
+                        .get("role")
+                        .or_else(|| item.get("subtask"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    Some(PlannedSubagentStep {
+                        model,
+                        node,
+                        slot,
+                        role,
+                    })
+                })
+                .collect();
+            if !steps.is_empty() {
+                return steps;
+            }
+        }
+    }
+    if let Some(model) = val
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![PlannedSubagentStep {
+            model: model.to_string(),
+            node: val
+                .get("node")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            slot: val
+                .get("slot")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            role: None,
+        }];
+    }
+    Vec::new()
+}
+
+/// Record an MCP `locaility_pick` / `locaility_plan` consultation alongside
+/// optional planned multi-node step placements.
+pub fn record_pick_plan(
+    state_dir: &Path,
+    cloud_bypass: bool,
+    planned_steps: Vec<PlannedSubagentStep>,
+) {
     let mut store = load_store(state_dir);
     let now = now_unix();
     store.last_global_pick_at = now;
     store.last_global_cloud_bypass = cloud_bypass;
-    for sess in store.sessions.values_mut() {
-        sess.pick_consulted = true;
-        if cloud_bypass {
-            sess.cloud_bypass = true;
-        }
-        sess.updated_at = now;
-    }
+    store.last_global_pick_claimed_by = None;
+    store.last_global_planned_steps = planned_steps;
     save_store(state_dir, &mut store);
+}
+
+/// Record an MCP `locaility_pick` / `locaility_plan` consultation (and optional
+/// `cloud_bypass: true` recommendation) directly in `hook-state.json` so hooks
+/// honor routing consultations even when a client omits `PostToolUse` on MCP,
+/// without leaking a free pass across distinct sessions or spawned subagents.
+#[cfg(test)]
+pub fn record_pick_consultation(state_dir: &Path, cloud_bypass: bool) {
+    record_pick_plan(state_dir, cloud_bypass, Vec::new());
+}
+
+/// Bind an unclaimed recent MCP `record_pick_consultation` to the single active
+/// non-subagent session `sid`, preventing spawned subagents or unrelated
+/// sessions from inheriting the parent's routing check or `cloud_bypass`.
+pub(super) fn claim_unclaimed_global_pick(
+    store: &mut HookStore,
+    sid: &str,
+    is_subagent: bool,
+    now: u64,
+) -> (bool, bool, bool) {
+    if is_subagent
+        || store.last_global_pick_at == 0
+        || now.saturating_sub(store.last_global_pick_at) > GLOBAL_PICK_TTL_SECS
+    {
+        return (false, false, false);
+    }
+    match store.last_global_pick_claimed_by.as_deref() {
+        None => {
+            store.last_global_pick_claimed_by = Some(sid.to_string());
+            let bypass = store.last_global_cloud_bypass;
+            let steps = store.last_global_planned_steps.clone();
+            let entry = store.sessions.entry(sid.to_string()).or_default();
+            entry.pick_consulted = true;
+            if bypass {
+                entry.cloud_bypass = true;
+            }
+            if !steps.is_empty() {
+                entry.planned_steps = steps;
+                entry.spawned_subagent_seq = 0;
+            }
+            entry.updated_at = now;
+            (true, bypass, true)
+        }
+        Some(owner) if owner == sid => (true, store.last_global_cloud_bypass, false),
+        Some(_) => (false, false, false),
+    }
 }
 
 /// Return the most recently updated non-empty `active_model` across tracked hook sessions.

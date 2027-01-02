@@ -5,9 +5,12 @@
 //! Values come from config.json "preferences"; a missing value means the
 //! default. Answer status comes from setup-state.json.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+
+use crate::hooks::subagent_overrides::{parse_subagent_overrides, SubagentOverride};
 
 /// Hook delegation enforcement posture (`off`, `warn`, or `enforce`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,14 +41,51 @@ impl EnforcementLevel {
     }
 }
 
+/// Hook subagent-spawn and subagent-stop enforcement policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SubagentPolicy {
+    #[default]
+    DenyIncapable,
+    Rewrite,
+    StrictAsk,
+    Off,
+}
+
+impl SubagentPolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deny-incapable" | "deny_incapable" | "deny" | "default" | "on" | "true" | "1" => {
+                Some(Self::DenyIncapable)
+            }
+            "rewrite" | "upgrade" | "auto-upgrade" => Some(Self::Rewrite),
+            "strict-ask" | "strict_ask" | "ask" | "force-ask" => Some(Self::StrictAsk),
+            "off" | "none" | "false" | "0" | "disabled" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DenyIncapable => "deny-incapable",
+            Self::Rewrite => "rewrite",
+            Self::StrictAsk => "strict-ask",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Resolved hook enforcement configuration from env vars + `config.json`.
 #[derive(Debug, Clone)]
 pub struct HooksPolicyConfig {
     pub enforcement: EnforcementLevel,
+    pub subagent_policy: SubagentPolicy,
     pub auto_approve: bool,
     pub max_direct_edit_lines: usize,
     pub max_rounds: u32,
     pub allowlist_paths: Vec<String>,
+    pub allowlist_subagents: Vec<String>,
+    pub subagent_overrides: BTreeMap<String, SubagentOverride>,
 }
 
 pub fn bypass_hooks_env_active() -> bool {
@@ -112,6 +152,29 @@ pub fn resolve_hooks_policy(
         })
         .unwrap_or(5);
 
+    let subagent_policy = if bypass_hooks_env_active() {
+        SubagentPolicy::Off
+    } else if let Some(pol) = std::env::var("LOCAILITY_SUBAGENT_POLICY")
+        .ok()
+        .and_then(|v| SubagentPolicy::parse(&v))
+    {
+        pol
+    } else if let Some(pol) = raw_cfg
+        .pointer("/hooks/subagent_policy")
+        .and_then(Value::as_str)
+        .and_then(SubagentPolicy::parse)
+    {
+        pol
+    } else if let Some(pol) = raw_cfg
+        .pointer("/preferences/subagent_policy")
+        .and_then(Value::as_str)
+        .and_then(SubagentPolicy::parse)
+    {
+        pol
+    } else {
+        SubagentPolicy::DenyIncapable
+    };
+
     let allowlist_paths = raw_cfg
         .pointer("/hooks/allowlist_paths")
         .and_then(Value::as_array)
@@ -125,12 +188,34 @@ pub fn resolve_hooks_policy(
         })
         .unwrap_or_default();
 
+    let allowlist_subagents = raw_cfg
+        .pointer("/hooks/allowlist_subagents")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let subagent_overrides = if bypass_hooks_env_active() {
+        BTreeMap::new()
+    } else {
+        parse_subagent_overrides(raw_cfg)
+    };
+
     HooksPolicyConfig {
         enforcement,
+        subagent_policy,
         auto_approve,
         max_direct_edit_lines,
         max_rounds,
         allowlist_paths,
+        allowlist_subagents,
+        subagent_overrides,
     }
 }
 
@@ -321,7 +406,7 @@ pub fn rules_preferences_section(state_dir: &Path) -> String {
         _ => "ask the user when first working in a project or repository workspace that has no LocAIlity rule",
     };
     format!(
-        "\n## Saved preferences (`locaility configure`)\n\n- Cloud fallback: {cloud}.\n- Individual agent / bot scope (persistent/scheduled/orchestrated agents; task subagents inherit session scope): {agents}.\n- Project scope: {projects}.\n"
+        "\n## Saved preferences (`locaility configure`)\n\n- Cloud fallback: {cloud}.\n- Agent / subagent scope (subagents inherit scope and must use LocAIlity): {agents}.\n- Project scope: {projects}.\n"
     )
 }
 

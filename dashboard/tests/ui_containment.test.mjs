@@ -284,5 +284,10 @@ test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsiv
 	assert.match(gwPanel, /gateway\.loop_guard\.post_ttft_stall_timeout_s/);
 	assert.match(gwPanel, /\[overflow-wrap:anywhere\]/);
 
+	const prefsPanel = readSrc('lib/components/control/PreferencesPanel.svelte');
+	assert.match(prefsPanel, /\bmin-w-0\b/);
+	assert.match(prefsPanel, /\[overflow-wrap:anywhere\]/);
+
 	assert.match(overview, /data-testid="overview-loop-aborts"/);
+	assert.match(overview, /data-testid="overview-subagent-usage"/);
 });
