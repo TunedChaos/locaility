@@ -171,6 +171,21 @@ pub const SCHEMA_OPTIONS: &[SchemaOption] = &[
         default_value: "off",
         introduced_in: "0.32.0",
     },
+    SchemaOption {
+        id: "subagent_policy",
+        path: "preferences.subagent_policy",
+        label: "Subagent local-first enforcement",
+        description: "How lifecycle hooks handle host subagent spawns: 'deny-incapable' \
+                      (default) blocks subagents that cannot reach LocAIlity while allowing \
+                      host-UI subagents and requiring capable subagents to use LocAIlity; \
+                      'rewrite' auto-upgrades incapable subagents where supported; \
+                      'strict-ask' also prompts before host-UI subagents; 'off' disables \
+                      subagent-spawn and subagent-stop checks.",
+        kind: "enum",
+        choices: &["deny-incapable", "rewrite", "strict-ask", "off"],
+        default_value: "deny-incapable",
+        introduced_in: "0.45.0",
+    },
 ];
 
 /// File that remembers which options the user has already been shown.
@@ -646,6 +661,27 @@ mod tests {
         assert_eq!(
             crate::setup::preferences::validate(pref, "ALL").unwrap(),
             json!("all")
+        );
+    }
+
+    #[test]
+    fn subagent_policy_setup_option_and_configure_pref_apply_cleanly() {
+        let mut cfg = json!({});
+        let val =
+            apply_option_setting(&mut cfg, "subagent_policy", "REWRITE").expect("subagent_policy");
+        assert_eq!(val, json!("rewrite"));
+        assert_eq!(
+            cfg.pointer("/preferences/subagent_policy"),
+            Some(&json!("rewrite"))
+        );
+        assert!(apply_option_setting(&mut cfg, "subagent_policy", "invalid").is_err());
+
+        let pref =
+            crate::setup::preferences::find_key("subagent_policy").expect("pref subagent_policy");
+        assert_eq!(pref.default, "deny-incapable");
+        assert_eq!(
+            crate::setup::preferences::validate(pref, "STRICT-ASK").unwrap(),
+            json!("strict-ask")
         );
     }
 }

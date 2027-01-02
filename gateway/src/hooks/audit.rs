@@ -139,6 +139,16 @@ fn audit_antigravity_hooks(home: &Path, project: Option<&Path>, out: &mut Vec<Ho
                 ),
             ));
         }
+        if has_tool_hook && text.contains("locaility hook ") && !text.contains("invoke_subagent") {
+            out.push(finding(
+                "agy_missing_subagent_matcher",
+                "antigravity",
+                &shown,
+                format!(
+                    "{shown} lacks 'invoke_subagent' in PreToolUse/PostToolUse matchers, so subagent spawns bypass LocAIlity local-first enforcement; run: locaility hooks install --platform antigravity"
+                ),
+            ));
+        }
     }
 }
 

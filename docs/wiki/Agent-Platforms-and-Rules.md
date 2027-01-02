@@ -83,7 +83,8 @@ and editable in `/dashboard/control` with plain-English explanations):
   automations) and Factory Droids expose both scopes, applying `scope_projects`
   inside repository folders and `scope_agents` when launching standalone,
   scheduled, or orchestrated individual agents, while short-lived helper
-  subagents spawned mid-task inherit the active session's scope.
+  subagents spawned mid-task inherit the active session's scope and must also
+  route delegatable work through LocAIlity (`preferences.subagent_policy`).
 
 ## Rendered variants per iteration level
 
@@ -132,6 +133,7 @@ Rules alone are advisory. LocAIlity ships client MCP visibility wiring (`locaili
 - **Zero-friction MCP visibility:** configures `"eager": true` for Antigravity (`~/.gemini/config/mcp_config.json`), `"alwaysLoad": true` plus dynamic `_meta["anthropic/alwaysLoad"]: true` negotiation for Claude Code (`.mcp.json` / `~/.claude.json`), and exact schema targets for Cursor, Gemini CLI, Codex TOML (`[mcp_servers.locaility]`), OpenCode (`mcp`), and Copilot (`servers` / `mcpServers`).
 - `locaility hook session-start`: run the daily `locaility update-check` and inject one-time session context on Antigravity (avoiding repetitive `PreInvocation` `injectSteps` bloat).
 - `locaility hook pre-tool-use`: under `hooks.enforcement` (`enforce` default, `warn`, or `off`), block direct model-server launches, CI polling loops, `locaility update --help`, zero-Python violations, unapproved model downloads, raw verbose build/test/lint commands (redirecting to `llm-use run --errors-only -- <cmd>`), unconsulted delegatable test/module writes, and large direct code edits (>25 lines). Automatically fails open when the local gateway is stopped and honors `cloud_bypass: true`, max local retries, allowlisted contract/config paths, and `LOCAILITY_BYPASS_HOOKS=1`.
+- `locaility hook subagent-start` and `locaility hook subagent-stop`: isolate spawned subagent sessions from parent `locaility_pick` state, inject `[LocAIlity Subagent Mandate]` with multi-node or `hooks.subagent_overrides`-pinned placement targets, and block a subagent at most once (`subagent_unused_locaility`) if it attempts to finish without using LocAIlity or logging a valid skip.
 - `locaility hook post-tool-use`: track per-session routing consultations, local passes, `cloud_bypass`, retry counts, and active model state in `<state-dir>/hook-state.json`.
 - `locaility hook stop`: probe `/admin/slots` and `/admin/queue` and remind the agent to run `llm-use down` when idle loaded models remain with an empty queue.
 - After updating hooks or MCP configs, verify Antigravity Workspace Trust and reload the active window or session so updated hooks and eager MCP tools take effect.

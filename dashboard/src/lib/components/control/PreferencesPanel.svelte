@@ -94,12 +94,12 @@
 				</p>
 			</div>
 
-			<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+			<div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
 				{#each prefRows as row (row.pref.id)}
-					<div class="flex flex-col justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-3 text-xs">
-						<div class="flex flex-col gap-1">
-							<div class="flex flex-wrap items-center justify-between gap-1.5">
-								<span class="font-semibold text-base-content">{row.pref.label}</span>
+					<div class="flex min-w-0 flex-col justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-3 text-xs">
+						<div class="flex min-w-0 flex-col gap-1">
+							<div class="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+								<span class="min-w-0 font-semibold text-base-content [overflow-wrap:anywhere]">{row.pref.label}</span>
 								<div class="flex flex-wrap items-center gap-1">
 									<span
 										title={prefStatusExplanation(row.pref.status)}
@@ -110,12 +110,12 @@
 									<FieldTierBadge path={row.pref.path} />
 								</div>
 							</div>
-							<p class="text-[11px] leading-relaxed text-base-content/65">{row.pref.description}</p>
+							<p class="text-[11px] leading-relaxed text-base-content/65 [overflow-wrap:anywhere]">{row.pref.description}</p>
 						</div>
 
-						<div class="flex flex-col gap-1.5 pt-1">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<span class="font-mono text-[11px] text-base-content/55">
+						<div class="flex min-w-0 flex-col gap-1.5 pt-1">
+							<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+								<span class="min-w-0 font-mono text-[11px] text-base-content/55 [overflow-wrap:anywhere]">
 									{row.pref.id} (default: {prefChoiceLabel(row.pref, row.pref.default)})
 								</span>
 
@@ -171,7 +171,7 @@
 							</div>
 
 							{#if row.selectedSummary}
-								<p class="rounded bg-base-200/70 px-2 py-1 text-[11px] leading-snug text-base-content/75">
+								<p class="rounded bg-base-200/70 px-2 py-1 text-[11px] leading-snug text-base-content/75 [overflow-wrap:anywhere]">
 									<span class="font-medium text-base-content">What this means:</span>
 									{row.selectedSummary}.
 								</p>
@@ -209,17 +209,17 @@
 				{controlStore.loading ? 'Loading setup options...' : 'No progressive setup options found.'}
 			</p>
 		{:else}
-			<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+			<div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
 				{#each optionRows as row (row.opt.id)}
 					<div
-						class="flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs {!row.opt.seen
+						class="flex min-w-0 flex-col justify-between gap-2 rounded-lg border p-3 text-xs {!row.opt.seen
 							? 'border-accent/55 bg-accent/5'
 							: 'border-base-300 bg-base-100'}"
 					>
-						<div class="flex flex-col gap-1">
-							<div class="flex flex-wrap items-center justify-between gap-1.5">
-								<div class="flex flex-wrap items-center gap-1.5">
-									<span class="font-semibold text-base-content">{row.opt.label}</span>
+						<div class="flex min-w-0 flex-col gap-1">
+							<div class="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+								<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+									<span class="min-w-0 font-semibold text-base-content [overflow-wrap:anywhere]">{row.opt.label}</span>
 									{#if !row.opt.seen}
 										<span class="badge badge-xs border-accent/55 bg-accent/20 font-mono font-semibold text-accent">
 											New
@@ -231,11 +231,11 @@
 								</div>
 								<FieldTierBadge path={row.opt.path} />
 							</div>
-							<p class="text-[11px] leading-relaxed text-base-content/65">{row.opt.description}</p>
+							<p class="text-[11px] leading-relaxed text-base-content/65 [overflow-wrap:anywhere]">{row.opt.description}</p>
 						</div>
 
-						<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-							<span class="font-mono text-[11px] text-base-content/55">
+						<div class="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-1">
+							<span class="min-w-0 font-mono text-[11px] text-base-content/55 [overflow-wrap:anywhere]">
 								{row.opt.path} (default: {String(row.opt.default)})
 							</span>
 

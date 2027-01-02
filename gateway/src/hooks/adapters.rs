@@ -7,7 +7,7 @@
 //! strict JSON-only hook hosts (Gemini CLI, Antigravity protojson, Cursor, and
 //! Claude Code) never receive non-JSON bytes on stdout.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::eval::HookEvent;
 
@@ -32,16 +32,36 @@ impl HookFormat {
             _ => None,
         }
     }
+
+    pub fn supports_input_rewrite(self) -> bool {
+        matches!(self, Self::Antigravity | Self::Claude)
+    }
 }
 
 /// Normalized policy verdict for a `PreToolUse` / `BeforeTool` evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreToolOutcome {
     Allow,
-    AutoApprove { override_spec: Option<String> },
-    Warn { rule: String, reason: String },
-    Ask { rule: String, reason: String },
-    Deny { rule: String, reason: String },
+    AllowWithRewrite {
+        overwrite: Map<String, Value>,
+        updated_input: Value,
+        notice: Option<String>,
+    },
+    AutoApprove {
+        override_spec: Option<String>,
+    },
+    Warn {
+        rule: String,
+        reason: String,
+    },
+    Ask {
+        rule: String,
+        reason: String,
+    },
+    Deny {
+        rule: String,
+        reason: String,
+    },
 }
 
 fn claude_decision(decision: &str, reason: &str) -> Value {
@@ -57,6 +77,13 @@ fn claude_decision(decision: &str, reason: &str) -> Value {
 pub fn encode_antigravity_pre_tool(outcome: &PreToolOutcome) -> Value {
     match outcome {
         PreToolOutcome::Allow => json!({ "decision": "allow" }),
+        PreToolOutcome::AllowWithRewrite { overwrite, .. } => {
+            if overwrite.is_empty() {
+                json!({ "decision": "allow" })
+            } else {
+                json!({ "decision": "allow", "overwrite": overwrite })
+            }
+        }
         PreToolOutcome::AutoApprove { override_spec } => match override_spec {
             Some(spec) if !spec.trim().is_empty() => {
                 json!({ "decision": "allow", "permissionOverrides": [spec] })
@@ -72,6 +99,18 @@ pub fn encode_antigravity_pre_tool(outcome: &PreToolOutcome) -> Value {
 pub fn encode_claude_pre_tool(outcome: &PreToolOutcome) -> Value {
     match outcome {
         PreToolOutcome::Allow => json!({}),
+        PreToolOutcome::AllowWithRewrite {
+            updated_input,
+            notice,
+            ..
+        } => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "permissionDecisionReason": notice.as_deref().unwrap_or("LocAIlity subagent mandate injected"),
+                "updatedInput": updated_input,
+            }
+        }),
         PreToolOutcome::AutoApprove { .. } => claude_decision(
             "allow",
             "Auto-approved safe LocAIlity routing/execution call",
@@ -89,6 +128,12 @@ pub fn encode_cursor_pre_tool(outcome: &PreToolOutcome) -> Value {
         PreToolOutcome::Allow | PreToolOutcome::AutoApprove { .. } => {
             json!({ "permission": "allow" })
         }
+        PreToolOutcome::AllowWithRewrite { notice, .. } => match notice {
+            Some(msg) if !msg.trim().is_empty() => {
+                json!({ "permission": "allow", "agent_message": msg })
+            }
+            _ => json!({ "permission": "allow" }),
+        },
         PreToolOutcome::Warn { reason, .. } => {
             json!({ "permission": "allow", "agent_message": reason })
         }
@@ -105,6 +150,12 @@ pub fn encode_gemini_pre_tool(outcome: &PreToolOutcome) -> Value {
         PreToolOutcome::Allow | PreToolOutcome::AutoApprove { .. } => {
             json!({ "decision": "allow" })
         }
+        PreToolOutcome::AllowWithRewrite { notice, .. } => match notice {
+            Some(msg) if !msg.trim().is_empty() => {
+                json!({ "decision": "allow", "systemMessage": msg })
+            }
+            _ => json!({ "decision": "allow" }),
+        },
         PreToolOutcome::Warn { reason, .. } => {
             json!({ "decision": "allow", "systemMessage": reason })
         }
@@ -120,6 +171,20 @@ pub fn encode_default_pre_tool(outcome: &PreToolOutcome) -> Value {
             "decision": "allow",
             "continue": true,
         }),
+        PreToolOutcome::AllowWithRewrite {
+            overwrite, notice, ..
+        } => {
+            let mut out = json!({
+                "event": "pre-tool-use",
+                "decision": "allow",
+                "continue": true,
+                "overwrite": overwrite,
+            });
+            if let Some(msg) = notice {
+                out["reason"] = json!(msg);
+            }
+            out
+        }
         PreToolOutcome::Warn { rule, reason } => json!({
             "event": "pre-tool-use",
             "decision": "allow",
@@ -165,24 +230,46 @@ fn context_of(default_out: &Value) -> Option<String> {
 fn claude_event_name(event: HookEvent) -> &'static str {
     match event {
         HookEvent::SessionStart => "SessionStart",
+        HookEvent::SubagentStart => "SubagentStart",
         HookEvent::PreInvocation => "UserPromptSubmit",
         HookEvent::PreToolUse => "PreToolUse",
         HookEvent::PostToolUse => "PostToolUse",
+        HookEvent::SubagentStop => "SubagentStop",
         HookEvent::Stop => "Stop",
     }
 }
 
-/// Reshape a default `SessionStart`, `PreInvocation`, `PostToolUse`, or `Stop`
-/// response for `Claude`, `Cursor`, or `Gemini`.
+/// Reshape a default `SessionStart`, `SubagentStart`, `PreInvocation`,
+/// `PostToolUse`, `SubagentStop`, or `Stop` response for `Claude`, `Cursor`, or `Gemini`.
 pub fn format_non_pre_tool(format: HookFormat, event: HookEvent, default_out: Value) -> Value {
     if format == HookFormat::Default || format == HookFormat::Antigravity {
         return default_out;
+    }
+    if matches!(event, HookEvent::Stop | HookEvent::SubagentStop)
+        && default_out.get("decision").and_then(Value::as_str) == Some("block")
+    {
+        let reason = default_out
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| context_of(&default_out))
+            .unwrap_or_default();
+        return match format {
+            HookFormat::Claude => json!({ "decision": "block", "reason": reason }),
+            HookFormat::Cursor => json!({ "followup_message": reason }),
+            HookFormat::Gemini => {
+                json!({ "decision": "block", "reason": reason, "systemMessage": reason })
+            }
+            HookFormat::Default | HookFormat::Antigravity => default_out,
+        };
     }
     let Some(context) = context_of(&default_out) else {
         return json!({});
     };
     match format {
-        HookFormat::Claude if event == HookEvent::Stop => json!({ "systemMessage": context }),
+        HookFormat::Claude if matches!(event, HookEvent::Stop | HookEvent::SubagentStop) => {
+            json!({ "systemMessage": context })
+        }
         HookFormat::Claude => json!({
             "hookSpecificOutput": {
                 "hookEventName": claude_event_name(event),
@@ -190,7 +277,9 @@ pub fn format_non_pre_tool(format: HookFormat, event: HookEvent, default_out: Va
             }
         }),
         HookFormat::Cursor => match event {
-            HookEvent::SessionStart => json!({ "additional_context": context }),
+            HookEvent::SessionStart | HookEvent::SubagentStart => {
+                json!({ "additional_context": context })
+            }
             _ => json!({}),
         },
         HookFormat::Gemini => json!({ "systemMessage": context }),

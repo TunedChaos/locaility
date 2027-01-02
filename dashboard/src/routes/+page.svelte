@@ -41,11 +41,31 @@
 		const escTokens =
 			(usage.escalation_tokens_in ?? 0) + (usage.escalation_tokens_out ?? 0);
 		const cloudTokens = (usage.cloud_tokens_in ?? 0) + (usage.cloud_tokens_out ?? 0);
+		const parentActor = usage.actor_breakdown?.parent ?? {
+			local_requests: 0,
+			skipped: 0,
+			local_ratio: 0,
+			prompt_tokens: 0,
+			completion_tokens: 0
+		};
+		const subagentActor = usage.actor_breakdown?.subagent ?? {
+			local_requests: 0,
+			skipped: 0,
+			local_ratio: 0,
+			prompt_tokens: 0,
+			completion_tokens: 0
+		};
+		const subagentTotal = subagentActor.local_requests + subagentActor.skipped;
+		const subagentSharePct = ((subagentActor.local_ratio ?? 0) * 100).toFixed(1);
 		return {
 			localSharePct,
 			retryTokens,
 			escTokens,
-			cloudTokens
+			cloudTokens,
+			parentActor,
+			subagentActor,
+			subagentTotal,
+			subagentSharePct
 		};
 	});
 
@@ -258,6 +278,24 @@
 								{usage.loop_aborted ?? 0}
 							</div>
 							<div class="l text-[11px] text-base-content/60">loop aborts</div>
+						</div>
+						<div
+							data-testid="overview-subagent-usage"
+							class="min-w-0 rounded-lg border border-base-300/70 bg-base-100/70 px-3 py-2 [overflow-wrap:anywhere]"
+						>
+							<div class="v font-mono text-xs font-semibold tabular-nums">
+								{#if usageDerived.subagentTotal > 0}
+									<span class={usageDerived.subagentActor.skipped > 0 ? 'text-warning' : 'text-success'}>
+										{usageDerived.subagentSharePct}%
+									</span>
+									({usageDerived.subagentActor.local_requests} local / {usageDerived.subagentActor.skipped} skip)
+								{:else}
+									0 local / 0 skip
+								{/if}
+							</div>
+							<div class="l text-[11px] text-base-content/60 [overflow-wrap:anywhere]">
+								subagent local share (parent: {usageDerived.parentActor.local_requests} local / {usageDerived.parentActor.skipped} skip)
+							</div>
 						</div>
 					</div>
 				{/if}

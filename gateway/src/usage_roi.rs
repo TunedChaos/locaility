@@ -537,12 +537,14 @@ pub(super) fn build_report(
         .then(|| query_cloud_spend_usd(conn, since, state_dir, in_rate, out_rate));
 
     let total = local + skipped;
+    let actor_breakdown = crate::usage_actors::query_actor_breakdown(conn, since);
     let mut report = json!({
         "local_requests": local,
         "skipped": skipped,
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
         "loop_aborted": loop_aborted,
         "loop_aborted_by_model": loop_aborted_by_model,
+        "actor_breakdown": actor_breakdown,
         "groups": groups,
     });
     merge_roi(&mut report, &roi, in_rate, out_rate, cloud_spend);
@@ -599,6 +601,7 @@ pub(super) fn empty_report(local: i64, skipped: i64) -> Value {
         "local_ratio": if total > 0 { local as f64 / total as f64 } else { 0.0 },
         "loop_aborted": 0,
         "loop_aborted_by_model": {},
+        "actor_breakdown": crate::usage_actors::empty_actor_breakdown(),
         "groups": [],
     });
     merge_roi(&mut report, &RoiTotals::default(), 0.0, 0.0, None);
