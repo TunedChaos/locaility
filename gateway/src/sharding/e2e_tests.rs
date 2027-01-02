@@ -45,7 +45,15 @@ fn main() {
         i += 1;
     }
     assert_eq!(host, "127.0.0.1");
-    let listener = TcpListener::bind((host.as_str(), port)).expect("bind fake rpc");
+    let mut listener = None;
+    for _ in 0..50 {
+        if let Ok(l) = TcpListener::bind((host.as_str(), port)) {
+            listener = Some(l);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let listener = listener.expect("bind fake rpc");
     let mut conn_n: u64 = 0;
     for incoming in listener.incoming() {
         let Ok(mut s) = incoming else { break };

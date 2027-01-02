@@ -115,7 +115,15 @@ fn main() {
     }
     let block_on_chat = env::var("LOCAILITY_FAKE_LLAMA_HOLD_RPC").as_deref() == Ok("1");
     let state: Arc<Mutex<(Option<String>, Vec<String>)>> = Arc::new(Mutex::new((None, Vec::new())));
-    let listener = TcpListener::bind((host.as_str(), port)).expect("bind blocking fake llama");
+    let mut listener = None;
+    for _ in 0..50 {
+        if let Ok(l) = TcpListener::bind((host.as_str(), port)) {
+            listener = Some(l);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let listener = listener.expect("bind blocking fake llama");
     for incoming in listener.incoming() {
         let Ok(mut stream) = incoming else { break };
         let st_clone = Arc::clone(&state);
@@ -669,7 +677,7 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
         assert_eq!(st_w, 200);
 
         let state_a_drop = state_a.clone();
-        tokio::spawn(async move {
+        let drop_trigger = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(80)).await;
             h_a.abort();
             state_a_drop.rpc.stop_all().await;
@@ -687,14 +695,8 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
         )
         .await
         .unwrap();
-        assert_eq!(
-            st_fb, 200,
-            "pool failover should succeed on local-8b: {fb_val}"
-        );
-        assert_eq!(
-            fb_val["choices"][0]["message"]["content"],
-            json!("POOL_FALLBACK_LOCAL_8B")
-        );
+        assert_eq!(st_fb, 200, "pool failover should succeed: {fb_val}");
+        assert_eq!(fb_val["choices"][0]["message"]["content"], json!("POOL_FALLBACK_LOCAL_8B"));
         assert!(
             fb_hdrs
                 .get("x-locaility-failover")
@@ -702,6 +704,16 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
                 .is_some_and(|v| v.contains("cluster-sharded->local-gpu")),
             "expected X-LOCAILITY-Failover header: {fb_hdrs:?}"
         );
+        let _ = drop_trigger.await;
+        let mut stopped = false;
+        for _ in 0..25 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            if !state_a.rpc.has_active_session().await {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "surviving worker-a rpc-server must be stopped before restart");
 
         let state_a2 = test_state_with_control_opts(
             Arc::new(EventBus::new()),
@@ -713,14 +725,7 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
             true,
         );
         let (url_a2, h_a2) = spawn_worker(state_a2).await;
-        app_state
-            .config
-            .write()
-            .unwrap()
-            .nodes
-            .get_mut("worker-a")
-            .unwrap()
-            .url = url_a2;
+        app_state.config.write().unwrap().nodes.get_mut("worker-a").unwrap().url = url_a2;
         app_state.node_health.record_probe_ok("worker-a");
         sched.mark_node_up("worker-a");
 
@@ -729,9 +734,7 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
             &[],
             &json!({"model": "giant-22b", "messages": [{"role": "user", "content": "recover"}]}),
             15.0,
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         assert_eq!(st_rec, 200, "lazy reload after recovery failed: {rec_val}");
 
         gw_handle.abort();
