@@ -13,6 +13,7 @@ mod finder_tools;
 mod tests;
 mod tools;
 pub(crate) mod tools_config;
+pub(crate) mod tools_coordinator;
 mod tools_doctor;
 pub(crate) mod tools_harness;
 mod tools_node;
@@ -80,6 +81,7 @@ fn all_definitions(always_load_meta: bool) -> Value {
             finder_tools::definitions(),
             tools_doctor::definitions(),
             tools_config::definitions(),
+            tools_coordinator::definitions(),
             tools_harness::definitions(),
             tools_node::definitions(),
             tools_rules::definitions(),
@@ -158,6 +160,9 @@ async fn call_tool(
         return res;
     }
     if let Some(res) = tools_config::call(name, args, state_dir).await {
+        return res;
+    }
+    if let Some(res) = tools_coordinator::call(name, args, state_dir).await {
         return res;
     }
     if let Some(res) = tools_harness::call(name, args, state_dir).await {

@@ -415,6 +415,35 @@ fn default_orchestrator_managed_block_fits_windsurf_budget_with_personal_rules()
         "managed orchestrator block is {} bytes (> 5000 budget)",
         block.len()
     );
+    let crlf_input = crate::kit::EMBEDDED_RULES_MD
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    let mut rendered_crlf = rules::render_level(
+        &crlf_input,
+        rules::DEFAULT_LEVEL,
+        rules::DEFAULT_MAX_ROUNDS,
+        rules::DEFAULT_MAX_SEND_BACKS,
+    )
+    .expect("renders crlf iterate rules");
+    rendered_crlf.push_str(&crate::setup::enforce::rules_preferences_section(&state));
+    let block_from_crlf = rules::render_block(&rendered_crlf);
+    assert_eq!(block_from_crlf, block);
+    let degenerate_crlf = crlf_input.replace("\r\n", "\r\r\n");
+    let mut rendered_degenerate = rules::render_level(
+        &degenerate_crlf,
+        rules::DEFAULT_LEVEL,
+        rules::DEFAULT_MAX_ROUNDS,
+        rules::DEFAULT_MAX_SEND_BACKS,
+    )
+    .expect("renders degenerate crlf iterate rules");
+    rendered_degenerate.push_str(&crate::setup::enforce::rules_preferences_section(&state));
+    let block_from_degenerate = rules::render_block(&rendered_degenerate);
+    assert_eq!(block_from_degenerate, block);
+    let crlf_len = block.replace("\r\n", "\n").replace('\n', "\r\n").len();
+    assert!(
+        crlf_len <= 5_000,
+        "managed orchestrator block with Windows CRLF is {crlf_len} bytes (> 5000 budget)"
+    );
     assert!(!block.contains('\u{2014}') && !block.contains('\u{2013}'));
     for required in [
         "# Local-First AI Rules",
@@ -465,4 +494,33 @@ fn default_orchestrator_managed_block_fits_windsurf_budget_with_personal_rules()
 
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn normalize_newlines_handles_crlf_and_degenerate_artifacts() {
+    assert_eq!(rules::normalize_newlines("").as_ref(), "");
+    assert_eq!(
+        rules::normalize_newlines("hello\nworld").as_ref(),
+        "hello\nworld"
+    );
+    assert_eq!(
+        rules::normalize_newlines("hello\r\nworld").as_ref(),
+        "hello\nworld"
+    );
+    assert_eq!(
+        rules::normalize_newlines("hello\r\r\nworld").as_ref(),
+        "hello\nworld"
+    );
+    assert_eq!(
+        rules::normalize_newlines("hello\rworld").as_ref(),
+        "hello\nworld"
+    );
+    assert_eq!(
+        rules::normalize_newlines("hello\r\n\r\nworld").as_ref(),
+        "hello\n\nworld"
+    );
+    assert_eq!(
+        rules::normalize_newlines("hello\n\r\nworld").as_ref(),
+        "hello\n\nworld"
+    );
 }

@@ -129,7 +129,7 @@ Decide whether MCP is worthwhile for your agent platform:
 - Shell-capable agents (CLI/IDE coding agents) should prefer `llm-ask`, `llm-use`, and `llm-use run` directly (faster, no client MCP tool timeouts); MCP is optional.
 - Non-shell or MCP-first agents benefit from registering the server with their client.
 
-Twenty-three tools are exposed, in advertising order (mutating admin tools default to `apply: false` dry-run previews and can be disabled entirely via `locaility-mcp --read-only` or `gateway.mcp_read_only: true`):
+Twenty-four tools are exposed, in advertising order (mutating admin tools default to `apply: false` dry-run previews and can be disabled entirely via `locaility-mcp --read-only` or `gateway.mcp_read_only: true`):
 
 | Tool | Purpose |
 | --- | --- |
@@ -154,6 +154,7 @@ Twenty-three tools are exposed, in advertising order (mutating admin tools defau
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system services and `loginctl` linger checks. |
 | `locaility_harness` | Local coding harness inventory, third-party-backed recommendations, dismissal memory, write-only `secret_ref` names, and interactive PTY installation (`install_start` prompts for user approval). |
 | `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, token rotation, and updates. |
+| `locaility_coordinator` | Read-only client coordinator status and discovered LAN/DNS/IT coordinator inventory (`status` or `list`; mutating trust changes fail closed). |
 | `locaility_rules` | Agent platform rules, native lifecycle hook wiring, and local harness selection/sync. |
 | `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git review packets, and benchmark history. |
 

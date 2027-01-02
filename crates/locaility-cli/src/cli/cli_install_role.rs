@@ -398,6 +398,8 @@ pub(crate) fn run_post_role_setup(
     machine_role: MachineRole,
     advertise_coordinator: bool,
     enable_lan_listener: bool,
+    coordinator_arg: Option<&str>,
+    coordinator_fp_arg: Option<&str>,
     yes: bool,
     is_update: bool,
     dry_run: bool,
@@ -440,6 +442,18 @@ pub(crate) fn run_post_role_setup(
         advertise_coordinator,
         enable_lan_listener,
         yes,
+        interactive,
+        is_update,
+        dry_run,
+    ) {
+        eprintln!("locaility: {e}");
+        return Err(2);
+    }
+
+    if let Err(e) = crate::lan::cli::maybe_configure_install_coordinator(
+        state_dir,
+        coordinator_arg,
+        coordinator_fp_arg,
         interactive,
         is_update,
         dry_run,

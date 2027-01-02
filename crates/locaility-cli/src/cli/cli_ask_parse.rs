@@ -119,6 +119,8 @@ pub(crate) struct AskOpts {
     pub(crate) urgency: Option<crate::config::RequestUrgency>,
     pub(crate) optimize: Option<crate::config::OptimizationProfile>,
     pub(crate) agent: Option<String>,
+    pub(crate) coordinator: Option<String>,
+    pub(crate) coordinator_fingerprint: Option<String>,
     pub(crate) node: Option<String>,
     pub(crate) slot: Option<String>,
     pub(crate) strict_pin: bool,
@@ -151,6 +153,8 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
         urgency: None,
         optimize: None,
         agent: None,
+        coordinator: None,
+        coordinator_fingerprint: None,
         node: None,
         slot: None,
         strict_pin: false,
@@ -204,6 +208,18 @@ pub(crate) fn parse_ask_args(argv: &[String]) -> Result<AskOpts, String> {
             "--agent" => {
                 i += 1;
                 opts.agent = Some(argv.get(i).ok_or("--agent needs a value")?.clone());
+            }
+            "--coordinator" => {
+                i += 1;
+                opts.coordinator = Some(argv.get(i).ok_or("--coordinator needs a value")?.clone());
+            }
+            "--coordinator-fingerprint" => {
+                i += 1;
+                opts.coordinator_fingerprint = Some(
+                    argv.get(i)
+                        .ok_or("--coordinator-fingerprint needs a value")?
+                        .clone(),
+                );
             }
             "--node" => {
                 i += 1;

@@ -28,7 +28,11 @@ use crate::rpc_tunnel::chacha20poly1305::{open, TAG_LEN};
 mod wire;
 
 #[allow(unused_imports)]
-pub use wire::{client_get_encrypted_json, client_request_encrypted_json};
+pub use wire::{
+    client_get_encrypted_json, client_request_encrypted_ex, client_request_encrypted_json,
+    probe_lan_identity, EncryptedRequestOutcome, LanIdentityProbe, ERR_KEY_CHANGED, ERR_POST_SEND,
+    ERR_PRE_ACCEPT,
+};
 use wire::{
     counter96, header_value, inner_dispatch, parse_request, read_frame, read_http_head,
     write_frame, write_http_json,
@@ -244,10 +248,21 @@ async fn handle_connect_upgrade(
             serde_json::from_slice(&plaintext).map_err(|e| format!("parse request frame: {e}"))?;
         let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
         let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+        let req_headers = req.get("headers");
         let body = req.get("body").cloned();
-        let (status, resp_body) =
-            inner_dispatch(identity, method, path, body.as_ref(), inner_router.clone()).await;
-        let resp = json!({"status": status, "body": resp_body});
+        let (status, resp_headers, resp_body, raw_b64) = inner_dispatch(
+            identity,
+            method,
+            path,
+            req_headers,
+            body.as_ref(),
+            inner_router.clone(),
+        )
+        .await;
+        let mut resp = json!({"status": status, "headers": resp_headers, "body": resp_body});
+        if let Some(b64) = raw_b64 {
+            resp["raw_b64"] = json!(b64);
+        }
         let resp_bytes =
             serde_json::to_vec(&resp).map_err(|e| format!("serialize response: {e}"))?;
         let counter_out = counter96(2, seq_out);

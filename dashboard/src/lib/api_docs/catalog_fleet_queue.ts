@@ -169,6 +169,46 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 		]
 	},
 	{
+		id: 'get-admin-coordinators',
+		group: 'slots_nodes',
+		method: 'GET',
+		path: '/admin/coordinators',
+		auth: 'admin_bearer',
+		summary: 'Inspect coordinator LAN advertising, discovered coordinators, and client selection',
+		description: 'Returns local coordinator Ed25519 identity and mDNS advertising state, discovered LAN/DNS/IT coordinators with RTT and trust status, active client selection, and trusted fallback order.',
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Coordinator discovery and client selection state.',
+				example: {
+					advertising: { advertising_active: false },
+					selection: { mode: 'local', fallback_order: [] },
+					trusted: [],
+					coordinators: []
+				}
+			}
+		]
+	},
+	{
+		id: 'post-admin-coordinators',
+		group: 'slots_nodes',
+		method: 'POST',
+		path: '/admin/coordinators',
+		auth: 'admin_bearer',
+		summary: 'Select, pin, reorder fallbacks, forget, reconnect, or advertise coordinator',
+		description: 'Executes client coordinator selection (`select`, `set_fallbacks`, `forget`, `reconnect`) or toggles local `_locaility._tcp.local.` mDNS advertising (`advertise`).',
+		sampleBody: { action: 'select', target: 'local' },
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Updated coordinator discovery and selection state.',
+				example: { selection: { mode: 'local' }, coordinators: [] }
+			}
+		]
+	},
+	{
 		id: 'post-admin-nodes-events',
 		group: 'slots_nodes',
 		method: 'POST',

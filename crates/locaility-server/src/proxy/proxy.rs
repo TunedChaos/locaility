@@ -77,6 +77,17 @@ pub async fn proxy(
     } else {
         0
     };
+    if let Some(resp) = crate::lan::forwarder::maybe_forward_proxy_request(
+        &state,
+        "POST",
+        &path,
+        &headers,
+        Some(&body_json),
+    )
+    .await
+    {
+        return resp;
+    }
     // Privacy-safe KV-prefix routing hint (issue #78): hashes normalized
     // prompt prefix (after redaction/sanitization) and drops raw text immediately.
     let hint = crate::lb::extract_routing_hint(&headers, &body_json, &state.lb.config());

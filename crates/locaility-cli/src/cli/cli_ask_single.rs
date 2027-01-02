@@ -44,18 +44,24 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     let db = UsageDb::new(state_dir)?;
     let cfg = Config::load(&state_dir.join("config.json"))?;
     let rt = NativeRuntime::new(cfg.clone(), state_dir.to_path_buf());
-    let gw = cli_use::gateway_is_up(&cfg).await;
+    let remote_active =
+        crate::lan::ask_bridge::is_remote_coordinator_active(state_dir, &cfg, None, None)?;
+    let gw = !remote_active && cli_use::gateway_is_up(&cfg).await;
     let agent = resolve_agent(p.agent.as_deref(), "locaility-mcp");
-    let resolved_model = resolve_step_model(
-        &cfg,
-        &rt,
-        gw,
-        &p.model,
-        p.task.as_deref(),
-        p.tier,
-        p.allow_swap,
-    )
-    .await?;
+    let resolved_model = if remote_active {
+        p.model.clone()
+    } else {
+        resolve_step_model(
+            &cfg,
+            &rt,
+            gw,
+            &p.model,
+            p.task.as_deref(),
+            p.tier,
+            p.allow_swap,
+        )
+        .await?
+    };
 
     let mut files_txt = String::new();
     for f in &p.files {
@@ -65,7 +71,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     let prompt_msg = format!("{files_txt}{}", p.prompt);
     let sys_txt = system_text(p.system.as_deref())?;
 
-    let (endpoint, api_model) = if gw {
+    let (endpoint, api_model) = if remote_active || gw {
         (cli_use::gateway_url(&cfg), resolved_model.clone())
     } else {
         let slot = cfg
@@ -110,7 +116,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     if let Some(t) = p.temp {
         body["temperature"] = json!(t);
     }
-    if !gw {
+    if !gw && !remote_active {
         let _ = crate::profiles::apply_to_chat_body(&mut body, &resolved_profile);
     } else if body.get("temperature").is_none() {
         if let Some(t) = resolved_profile.params.temperature {
@@ -133,7 +139,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     if let Some(opt) = p.optimize {
         hdrs.push(("X-LOCAILITY-Optimize", opt.as_str().to_string()));
     }
-    if gw {
+    if gw || remote_active {
         hdrs.extend(task_headers(&new_task_id("mcp"), 1, 1));
         if let Some(n) = &p.node {
             hdrs.push(("X-LOCAILITY-Node", n.clone()));
@@ -146,9 +152,17 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         }
     }
     let t0 = Instant::now();
-    let url = format!("{endpoint}/v1/chat/completions");
-    let (status, res, resp_hdrs) =
-        stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await?;
+    let (status, res, resp_hdrs) = if let Some(rem) =
+        crate::lan::ask_bridge::maybe_post_remote_chat(
+            state_dir, &cfg, None, None, &hdrs, &body, TIMEOUT_S,
+        )
+        .await
+    {
+        rem?
+    } else {
+        let url = format!("{endpoint}/v1/chat/completions");
+        stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await?
+    };
     if let Some(reason) = http_client::cancelled_prompt_reason(status, &resp_hdrs, &res) {
         return Err(format!(
             "prompt_cancelled_by_user (reason: {reason}): {}",
@@ -158,7 +172,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
     if status >= 400 || res.get("error").is_some_and(|v| !v.is_null()) {
         return Err(format!("HTTP {status}: {res}"));
     }
-    if !gw {
+    if !gw && !remote_active {
         let usage = res.get("usage");
         let mut rec = UsageRecord {
             ts: Some(clock::utc_now_iso()),
@@ -180,7 +194,7 @@ pub async fn ask_single(state_dir: &Path, p: SingleAskParams) -> Result<String, 
         };
         let _ = db.append_record_sync(&mut rec);
     }
-    if p.down {
+    if p.down && !remote_active {
         if gw {
             let agent = std::env::var("LOCAILITY_AGENT").ok();
             crate::cli_use::gw::cooperative_down(&cfg, &rt, None, agent.as_deref()).await;

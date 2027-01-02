@@ -1,6 +1,7 @@
 // crates/locaility-domain/src/rules/rules.rs
 //! Render, apply, check, and remove the managed LocAIlity rules block.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -73,6 +74,33 @@ fn collapse_blank_runs(text: &str) -> String {
     out.join("\n")
 }
 
+/// Normalize CRLF / CR / LF to a single LF.
+///
+/// Collapses any run of `\r` plus one optional trailing `\n` into exactly one
+/// `\n`. Idempotent, and repairs `\r\r\n` artifacts from a naive
+/// `replace('\n', "\r\n")`.
+pub fn normalize_newlines(input: &str) -> Cow<'_, str> {
+    if !input.as_bytes().contains(&b'\r') {
+        return Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\r' {
+            out.push(c);
+            continue;
+        }
+        while chars.peek() == Some(&'\r') {
+            chars.next();
+        }
+        if chars.peek() == Some(&'\n') {
+            chars.next();
+        }
+        out.push('\n');
+    }
+    Cow::Owned(out)
+}
+
 /// Keep only the chosen iteration level variant and substitute placeholders.
 pub fn render_level(
     text: &str,
@@ -84,7 +112,8 @@ pub fn render_level(
         return Err(format!("max_rounds must be >= 1, got {max_rounds}"));
     }
     let level = normalize_level(level)?;
-    let lines: Vec<&str> = text.split('\n').collect();
+    let clean_text = normalize_newlines(text);
+    let lines: Vec<&str> = clean_text.split('\n').collect();
     let mut out: Vec<&str> = Vec::new();
     let mut found = false;
     let mut i = 0;
@@ -110,7 +139,7 @@ pub fn render_level(
         }
     }
     if !found {
-        return Ok(text.to_string());
+        return Ok(clean_text.into_owned());
     }
     let joined = out
         .join("\n")
@@ -121,7 +150,8 @@ pub fn render_level(
 }
 
 pub fn render_block(rules_text: &str) -> String {
-    format!("{BEGIN}\n{}\n{END}\n", rules_text.trim())
+    let clean = normalize_newlines(rules_text.trim());
+    format!("{BEGIN}\n{clean}\n{END}\n")
 }
 
 fn find_block(text: &str) -> Result<Option<(usize, usize)>, String> {

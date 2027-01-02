@@ -15,6 +15,11 @@
 	const healthInterval = $derived(controlStore.getEffective<number>('gateway.node_health_interval_s', 5));
 	const healthTimeout = $derived(controlStore.getEffective<number>('gateway.node_health_timeout_s', 3));
 	const failThreshold = $derived(controlStore.getEffective<number>('gateway.node_failure_threshold', 3));
+	const lanEnabled = $derived(controlStore.getEffective<boolean>('gateway.lan.enabled', false));
+	const lanAdvertise = $derived(controlStore.getEffective<boolean>('gateway.lan.advertise', false));
+	const lanPort = $derived(controlStore.getEffective<number>('gateway.lan.port', 18769));
+	const lanDisplayName = $derived(controlStore.getEffective<string>('gateway.lan.display_name', ''));
+	const lanAdvertiseHost = $derived(controlStore.getEffective<string>('gateway.lan.advertise_host', ''));
 
 	function handleDiscoveryEnv(raw: string): void {
 		const trimmed = raw.trim();
@@ -153,5 +158,72 @@
 			addLabel="Add Seed"
 			emptyText="No seed URLs configured"
 		/>
+	</div>
+
+	<div class="mt-4 border-t border-base-300 pt-3">
+		<div class="mb-2 text-xs font-semibold text-base-content/85">
+			Opt-In LAN Coordinator Listener &amp; mDNS Advertisement (_locaility._tcp.local.)
+		</div>
+		<div class="grid min-w-0 grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-5">
+			<label class="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5 [overflow-wrap:anywhere]">
+				<span class="min-w-0 font-medium text-base-content/85">Encrypted LAN Listener</span>
+				<input
+					type="checkbox"
+					class="toggle toggle-primary toggle-xs"
+					checked={lanEnabled}
+					onchange={(e) => controlStore.setPatch('gateway.lan.enabled', e.currentTarget.checked, false)}
+				/>
+			</label>
+
+			<label class="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 p-2.5 [overflow-wrap:anywhere]">
+				<span class="min-w-0 font-medium text-base-content/85">mDNS Advertise</span>
+				<input
+					type="checkbox"
+					class="toggle toggle-primary toggle-xs"
+					checked={lanAdvertise}
+					onchange={(e) => controlStore.setPatch('gateway.lan.advertise', e.currentTarget.checked, false)}
+				/>
+			</label>
+
+			<label class="flex min-w-0 flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="font-medium text-base-content/85">LAN TCP Port</span>
+				<input
+					type="number"
+					min="1"
+					max="65535"
+					value={lanPort}
+					oninput={(e) => {
+						const v = Number(e.currentTarget.value);
+						if (Number.isFinite(v) && v >= 1 && v <= 65535)
+							controlStore.setPatch('gateway.lan.port', Math.round(v), 18769);
+					}}
+					class="input input-bordered input-xs min-w-0 font-mono text-xs tabular-nums"
+				/>
+			</label>
+
+			<label class="flex min-w-0 flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="font-medium text-base-content/85">Display Name</span>
+				<input
+					type="text"
+					placeholder="studio-coordinator"
+					value={lanDisplayName}
+					oninput={(e) =>
+						controlStore.setPatch('gateway.lan.display_name', e.currentTarget.value.trim() || null, null)}
+					class="input input-bordered input-xs min-w-0 font-mono text-xs"
+				/>
+			</label>
+
+			<label class="flex min-w-0 flex-col gap-1 rounded-lg border border-base-300 bg-base-100 p-2.5">
+				<span class="font-medium text-base-content/85">SRV Target Host</span>
+				<input
+					type="text"
+					placeholder="coordinator.example.local"
+					value={lanAdvertiseHost}
+					oninput={(e) =>
+						controlStore.setPatch('gateway.lan.advertise_host', e.currentTarget.value.trim() || null, null)}
+					class="input input-bordered input-xs min-w-0 font-mono text-xs"
+				/>
+			</label>
+		</div>
 	</div>
 </CollapsibleCard>

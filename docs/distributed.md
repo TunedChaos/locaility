@@ -269,6 +269,29 @@ Coordinator identity and LAN service advertisement are opt-in. A single-machine 
 
 When `gateway.host` is loopback (`127.0.0.1`, `localhost`, or `[::1]`) and `gateway.lan.enabled` is not yet enabled, `locaility coordinator advertise on` stops and asks for confirmation before opening the encrypted LAN listener (`--yes` or `--enable-lan-listener` confirms non-interactively while keeping `/admin/*` and `/dashboard` on loopback).
 
+### Client Coordinator Discovery, Selection, Pinning, and Failover
+
+Client workstations and laptops can discover, verify, pin, and route inference to a trusted LAN or cross-VLAN coordinator without running heavy model weights locally:
+
+- **Discovery sources (`gateway/src/lan/{resolver,it_discovery}.rs`):**
+  1. **Local mDNS (`_locaility._tcp.local.`):** passive/one-shot LAN query across active private/link-local interfaces.
+  2. **Unicast DNS-SD (`_locaility._tcp.<domain>`):** queries `SRV`, `TXT`, `A`, and `AAAA` records over standard unicast DNS for cross-VLAN and enterprise networks where multicast mDNS is filtered, sorted by RFC 2782 priority and weight. Generate bind-ready DNS records on the coordinator with `locaility coordinator print-dns --domain example.com --host coordinator.example.com`.
+  3. **IT-provided JSON configuration (`--config-file` or `--config-url`):** reads a local JSON file or fetches an `https://` URL (`<= 5s` timeout, `<= 64 KiB` cap, zero auth headers, HTTP `3xx` redirects refused fail-closed). Generate a pre-pinned template on the coordinator with `locaility coordinator print-it-config --url lan://coordinator.example.local:18769`.
+  4. **Manual URL / ID:** direct `lan://192.0.2.10:18769` or `https://coordinator.example.com:18765` target.
+- **Untrusted discovery, `0600` persistence, and Ed25519 trust pinning (`<state_dir>/client_coordinator.json`):**
+  - Every discovered record is treated as untrusted until pinned. No prompt text, credentials, or admin headers are ever sent to an unverified peer.
+  - Selections and pins are saved atomically (`0600`, with `<state_dir>/backups/client_coordinator.<stamp>.json.bak` backups) across two explicit trust postures: **Pre-pinned** (`--fingerprint sha256:<64-hex>` or IT policy `require_pinned: true`, which disables TOFU) and **Trust-on-first-use (TOFU)** (displays the `sha256:<64-hex>` Ed25519 fingerprint and requires explicit user confirmation). Plaintext `http://` beyond loopback is refused unless `--allow-plaintext` is explicitly confirmed for that coordinator.
+  - **IP roaming vs changed-key blocking:** if a pinned coordinator's IP changes via DHCP or mDNS, the client sends a fresh 16-byte CSPRNG `X-Locaility-Challenge` to `GET /lan/identity`; if the coordinator proves possession of the **same** pinned Ed25519 private key, the stored endpoint updates seamlessly. If a peer presents a **different** Ed25519 public key for a pinned ID or URL, LocAIlity blocks immediately with `coordinator_key_changed` (`409 Conflict` in `/admin/coordinators`) until the user explicitly runs `locaility coordinator forget <ID>`.
+- **Precedence, nearest-healthy ordering, and sticky failover:**
+  - Effective coordinator resolution follows strict precedence: (1) explicit CLI `--coordinator` flag -> (2) `LOCAILITY_GATEWAY_URL` environment variable -> (3) saved `<state_dir>/client_coordinator.json` selection (`local`, `manual`, or `auto`) -> (4) `local` loopback gateway (`127.0.0.1:18765`).
+  - In `auto` mode (`locaility coordinator select auto`), `pick_nearest_healthy` orders **trusted** compatible candidates by: `local` host -> same IPv4 `/24` or IPv6 `/64` subnet -> lowest measured probe RTT -> deterministic lexicographic `id` tie-break. Busy coordinators (`queued > 0` or `running > 0`) remain healthy so queue traffic never flaps; down, draining, incompatible (`v != 1`), and untrusted candidates are excluded.
+  - **Ordered trusted-only failover (`60s` sticky cooldown):** when a primary coordinator fails before accepting a request (TCP connect error, timeout, or HTTP `502`/`503` pre-accept), `execute_encrypted_with_failover` tries the user's configured `fallback_order` (trusted pins and/or `local` only, never untrusted discovered peers) and sticks to the working fallback for `failback_cooldown_s` (default `60` seconds) before retrying the primary. User-initiated HTTP `410 Gone` (`prompt_cancelled_by_user`) and mid-stream drops after request acceptance never retry or fail over.
+- **Unified client surfaces:**
+  - **CLI:** `locaility coordinator list|select|forget|print-dns|print-it-config`, `locaility install --coordinator <URL|ID> --coordinator-fingerprint sha256:<64-hex>` (preserving `--gateway`), and `llm-ask --coordinator <URL|ID>` (plus an interactive TTY picker when no local gateway or saved config exists; non-interactive scripts are unaffected).
+  - **Dashboard & Admin API:** `/dashboard/nodes` (`Coordinator Discovery & Client Selection`, `#card-coordinators`) and `/dashboard/control?tab=nodes` (`NodesDiscoveryCard`), powered by loopback `GET/POST /admin/coordinators`.
+  - **Read-only MCP (`locaility_coordinator`):** agents can inspect `status` and `list` discovered/trusted coordinators, while mutating actions (`select`, `trust`, `forget`, `advertise`) fail closed so agents cannot alter trust decisions without user consent.
+  - **Loopback harness forwarding:** when a local `locaility-gateway` has a remote coordinator selected in `client_coordinator.json`, loopback `/v1/*` requests from existing local coding harnesses (wired to `http://127.0.0.1:18765/v1`) run through the local secret guard first and forward transparently over encrypted `locaility-lan-v1` (with `X-Locaility-Lan-Hop: 1` loop prevention) without requiring external harnesses to speak custom crypto.
+
 ### Step D (optional): tune routing with node fields
 
 Every `nodes.<name>` entry (static or discovered) accepts these routing fields on top of the transport fields in the node authentication section:

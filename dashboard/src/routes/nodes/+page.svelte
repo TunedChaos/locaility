@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { apiPost } from '$lib/api/client';
+	import CoordinatorSelectionCard from '$lib/components/nodes/CoordinatorSelectionCard.svelte';
 	import NodeCard from '$lib/components/nodes/NodeCard.svelte';
 	import NodeWizardModal from '$lib/components/nodes/NodeWizardModal.svelte';
 	import ShardedModelsCard from '$lib/components/nodes/ShardedModelsCard.svelte';
@@ -162,6 +163,8 @@
 	</CollapsibleCard>
 
 	<ShardedModelsCard />
+
+	<CoordinatorSelectionCard />
 
 	<SlotsTable />
 
