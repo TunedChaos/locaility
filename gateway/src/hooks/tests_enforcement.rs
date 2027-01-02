@@ -391,6 +391,10 @@ fn pre_tool_blocks_unwrapped_preflight_bash_false_positive_and_unverified_push_a
             .arg("-C")
             .arg(&repo)
             .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
             .output()
             .unwrap();
         assert!(out.status.success());
