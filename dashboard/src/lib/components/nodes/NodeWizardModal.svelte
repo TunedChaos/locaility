@@ -259,8 +259,14 @@
 						<label class="flex flex-col gap-1 sm:col-span-2">
 							<span class="font-medium text-base-content/80">Token Env Var Name (token_env)</span>
 							<input type="text" bind:value={tokenEnv} placeholder="LOCAILITY_NODE_WORKER_GPU_TOKEN" class="input input-bordered input-sm font-mono text-xs" />
-							<span class="text-[11px] text-base-content/60">Environment variable name in remote-node.env only. Never enter a raw secret token here.</span>
+							<span class="text-[11px] text-base-content/60">Environment variable name in remote-node.env only. Never enter a raw secret token here. For Mode B cross-node sharding, allowlist this coordinator in worker node.allowed_coordinators (or run Authorize Sharding over SSH).</span>
 						</label>
+					{/if}
+
+					{#if !isEdit && provisionKind === 'ssh'}
+						<div class="rounded-md border border-info/35 bg-info/10 px-2.5 py-1.5 text-[11px] text-base-content/80 [overflow-wrap:anywhere] sm:col-span-2">
+							BatchMode SSH provisioning automatically appends this coordinator UUID to worker <code class="font-mono">node.allowed_coordinators</code> so Mode B cross-node RPC sharding is authorized immediately.
+						</div>
 					{/if}
 
 					{#if isEdit || provisionKind === 'ssh'}

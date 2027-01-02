@@ -13,6 +13,8 @@
 		disk_free_before_gib?: number;
 		disk_free_after_gib?: number;
 		fits?: boolean;
+		fit_mode?: string | null;
+		fit_slot?: string | null;
 		blocked?: Array<{ code?: number | string; message?: string; reason?: string }>;
 		files?: string[];
 		licensing?: {
@@ -55,6 +57,14 @@
 			{#if plan.licensing}
 				<span class="badge badge-sm border border-base-300 font-mono [overflow-wrap:anywhere]">
 					{plan.licensing.display_name}
+				</span>
+			{/if}
+			{#if plan.fit_mode === 'sharded'}
+				<span
+					data-testid="download-plan-sharded-badge"
+					class="badge badge-sm h-auto border border-primary/45 bg-primary/15 py-0.5 font-mono whitespace-normal text-primary [overflow-wrap:anywhere]"
+				>
+					Mode B Sharded ({plan.fit_slot || 'cluster-sharded'})
 				</span>
 			{/if}
 			<span

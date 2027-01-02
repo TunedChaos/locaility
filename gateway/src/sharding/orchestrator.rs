@@ -53,6 +53,13 @@ pub async fn has_active_sharded_slot(slot_name: &str) -> bool {
         || super::distributed_exec::has_active_experimental_slot(slot_name).await
 }
 
+pub fn try_active_session_id(slot_name: &str) -> Option<String> {
+    active_shards()
+        .try_lock()
+        .ok()
+        .and_then(|guard| guard.get(slot_name).map(|s| s.session_id.clone()))
+}
+
 pub(super) async fn snapshot_active_shards(
 ) -> Vec<(String, String, PathBuf, Vec<(String, NodeConfig)>)> {
     active_shards()

@@ -96,6 +96,27 @@ export interface RemoteNodeMeta {
 	allow_plaintext?: boolean;
 }
 
+export interface CoordinatorShardingPlan {
+	coordinator_uuid: string;
+	link_speed_mbps?: number | null;
+	link_badge?: string | null;
+	link_warning?: string | null;
+	pooled_vram_gib?: number | null;
+	shard_nodes?: string[];
+	per_node_vram_gib?: Record<string, number>;
+	rpc_cache_bytes?: number;
+}
+
+export interface WorkerShardingSecurity {
+	allowed_coordinators?: string[];
+	allow_experimental_distributed?: boolean;
+	rpc_server_available?: boolean;
+	rpc_server_bin?: string | null;
+	rpc_cache_bytes?: number;
+	active_rpc_shards?: number;
+	protected_processes?: string[];
+}
+
 export interface ControlStatePayload {
 	config: Record<string, unknown>;
 	setup_options: SetupOptionItem[];
@@ -111,6 +132,8 @@ export interface ControlStatePayload {
 	node_meta?: RemoteNodeMeta;
 	allow_downloads?: boolean;
 	allow_remote_host_priv?: boolean;
+	sharding_plan?: CoordinatorShardingPlan | null;
+	sharding?: WorkerShardingSecurity | null;
 }
 
 export interface ConfigChangePreview {

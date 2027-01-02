@@ -165,9 +165,21 @@ pub fn mark_failed_sharded_slot(
     state.scheduler.invalidate_slot(slot_name);
     let ctrl = state.controller.clone();
     let sname = slot_name.to_string();
+    let expected_session = super::orchestrator::try_active_session_id(&sname);
+    let cfg = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let sdir = state.usage.state_dir().to_path_buf();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
-            ctrl.unload_or_reap(None, &sname).await;
+            if let Some(expected) = expected_session {
+                super::orchestrator::teardown_session_if_matches(&cfg, &sdir, &sname, &expected)
+                    .await;
+            } else {
+                ctrl.unload_or_reap(None, &sname).await;
+            }
         });
     }
     dropped_node

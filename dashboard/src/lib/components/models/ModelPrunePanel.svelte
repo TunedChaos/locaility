@@ -1,5 +1,7 @@
 <!-- dashboard/src/lib/components/models/ModelPrunePanel.svelte -->
 <script lang="ts">
+	import { fmtShardBytes } from '$lib/utils/sharding_helpers';
+
 	export interface PruneCandidate {
 		name: string;
 		size_gib: number;
@@ -20,6 +22,7 @@
 		kept?: PruneCandidate[];
 		candidates: PruneCandidate[];
 		reclaimable_gib: number;
+		rpc_cache_reclaimable_bytes?: number;
 	}
 
 	let {
@@ -40,7 +43,9 @@
 		<span class="font-semibold text-warning [overflow-wrap:anywhere]">
 			Unused Model Prune Preview ({report?.window_days ?? 30}d window, reclaimable {(
 				report?.reclaimable_gib ?? 0
-			).toFixed(1)} GiB)
+			).toFixed(1)} GiB{(report?.rpc_cache_reclaimable_bytes ?? 0) > 0
+				? `, +${fmtShardBytes(report?.rpc_cache_reclaimable_bytes)} RPC shard cache`
+				: ''})
 		</span>
 		{#if report && report.candidates.some((c) => c.removable)}
 			<div class="flex flex-wrap items-center gap-1.5">

@@ -158,6 +158,44 @@ pub fn prune_rpc_cache(state_dir: &Path) -> Result<(usize, u64), String> {
     remove_dir_files(&rpc_cache_dir(state_dir))
 }
 
+pub(crate) async fn worker_sharding_control_summary(state: &NodeState, cfg_json: &Value) -> Value {
+    let allowed = handlers::effective_allowed_coordinators(state);
+    let exp_enabled = state.distributed.is_enabled(&state.config_path);
+    let cfg_server_bin = cfg_json
+        .get("server_bin")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            cfg_json
+                .get("llamacpp")
+                .and_then(|l| l.get("server_bin"))
+                .and_then(Value::as_str)
+        });
+    let resolved_rpc = resolve_rpc_server_bin(state, cfg_server_bin);
+    let protected: Vec<String> = cfg_json
+        .get("node")
+        .and_then(|n| n.get("protected_processes"))
+        .or_else(|| cfg_json.get("protected_processes"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "allowed_coordinators": allowed,
+        "allow_experimental_distributed": exp_enabled,
+        "rpc_server_available": resolved_rpc.is_some(),
+        "rpc_server_bin": resolved_rpc.map(|p| p.to_string_lossy().to_string()),
+        "rpc_cache_bytes": rpc_cache_bytes(&state.state_dir),
+        "active_rpc_shards": state.rpc.active_shard_count().await,
+        "protected_processes": protected,
+    })
+}
+
 pub(super) fn read_worker_cfg_val(config_path: &Path) -> Value {
     std::fs::read_to_string(config_path)
         .ok()
@@ -257,7 +295,6 @@ pub(super) async fn spawn_loopback_rpc_session(
     coordinator_id: String,
     cache_enabled: bool,
 ) -> Result<Arc<ActiveRpcSession>, String> {
-    let rpc_port = pick_ephemeral_loopback_port()?;
     let device = if start_req.device.trim().eq_ignore_ascii_case("cpu") {
         "cpu".to_string()
     } else {
@@ -265,23 +302,6 @@ pub(super) async fn spawn_loopback_rpc_session(
     };
     let log_dir = state.state_dir.join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
-    let log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_dir.join("rpc-server.log"))
-        .ok();
-
-    let mut cmd = Command::new(rpc_bin);
-    cmd.arg("-H")
-        .arg("127.0.0.1")
-        .arg("-p")
-        .arg(rpc_port.to_string());
-    if cache_enabled {
-        let cdir = rpc_cache_dir(&state.state_dir);
-        let _ = std::fs::create_dir_all(&cdir);
-        cmd.arg("-c");
-        cmd.env("LLAMA_CACHE", &cdir);
-    }
     let env_pairs = if device == "cpu" {
         llamacpp_cpu_env()
     } else if !start_req.gpus.is_empty() && !cfg_snap.no_gpu_pinning {
@@ -304,61 +324,88 @@ pub(super) async fn spawn_loopback_rpc_session(
     } else {
         llamacpp_gpu_env(cfg_snap)
     };
-    for (k, v) in env_pairs {
-        cmd.env(k, v);
-    }
-    cmd.stdin(Stdio::null());
-    match log_file {
-        Some(f) => {
-            let err_f = f.try_clone().ok();
-            cmd.stdout(Stdio::from(f));
-            cmd.stderr(err_f.map(Stdio::from).unwrap_or_else(Stdio::null));
-        }
-        None => {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    #[cfg(unix)]
-    cmd.process_group(0);
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn rpc-server: {e}"))?;
-    let pid = child.id() as i64;
-    track_child(child);
+    for attempt in 0..3 {
+        let rpc_port = pick_ephemeral_loopback_port()?;
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("rpc-server.log"))
+            .ok();
 
-    // Wait until rpc-server binds 127.0.0.1:<rpc_port> WITHOUT opening any TCP
-    // client probe (port_free checks kernel bind availability directly).
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if !pid_alive(pid) {
-            break;
+        let mut cmd = Command::new(rpc_bin);
+        cmd.arg("-H")
+            .arg("127.0.0.1")
+            .arg("-p")
+            .arg(rpc_port.to_string());
+        if cache_enabled {
+            let cdir = rpc_cache_dir(&state.state_dir);
+            let _ = std::fs::create_dir_all(&cdir);
+            cmd.arg("-c");
+            cmd.env("LLAMA_CACHE", &cdir);
         }
-        if !port_free("127.0.0.1", rpc_port) {
-            ready = true;
-            break;
+        for (k, v) in &env_pairs {
+            cmd.env(k, v);
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    if !ready || !pid_alive(pid) {
+        cmd.stdin(Stdio::null());
+        match log_file {
+            Some(f) => {
+                let err_f = f.try_clone().ok();
+                cmd.stdout(Stdio::from(f));
+                cmd.stderr(err_f.map(Stdio::from).unwrap_or_else(Stdio::null));
+            }
+            None => {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn rpc-server: {e}"))?;
+        let pid = child.id() as i64;
+        track_child(child);
+
+        // Yield briefly before the first bind-availability probe so `port_free`
+        // (which binds 127.0.0.1:<rpc_port> momentarily) does not race `rpc-server`'s
+        // initial `bind()` syscall, and retry with a fresh ephemeral port if another
+        // concurrent process claimed `rpc_port` first.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut ready = false;
+        while Instant::now() < deadline {
+            if !pid_alive(pid) {
+                break;
+            }
+            if !port_free("127.0.0.1", rpc_port) {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        if ready && pid_alive(pid) {
+            let now_ms = now_epoch_ms();
+            return Ok(Arc::new(ActiveRpcSession {
+                session_id,
+                coordinator_id,
+                model: start_req.model.clone(),
+                device,
+                pid,
+                rpc_port,
+                cache_enabled,
+                started_at_ms: now_ms,
+                last_heartbeat_ms: Arc::new(AtomicU64::new(now_ms)),
+                conn_mutex: Arc::new(Mutex::new(())),
+            }));
+        }
         tokio::task::spawn_blocking(move || stop_pid(pid))
             .await
             .ok();
-        return Err("rpc-server exited or failed to bind loopback port within 10s".to_string());
+        if attempt == 2 {
+            break;
+        }
     }
 
-    let now_ms = now_epoch_ms();
-    Ok(Arc::new(ActiveRpcSession {
-        session_id,
-        coordinator_id,
-        model: start_req.model.clone(),
-        device,
-        pid,
-        rpc_port,
-        cache_enabled,
-        started_at_ms: now_ms,
-        last_heartbeat_ms: Arc::new(AtomicU64::new(now_ms)),
-        conn_mutex: Arc::new(Mutex::new(())),
-    }))
+    Err("rpc-server exited or failed to bind loopback port within 10s".to_string())
 }

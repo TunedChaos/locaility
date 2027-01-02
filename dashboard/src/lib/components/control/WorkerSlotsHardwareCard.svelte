@@ -2,7 +2,9 @@
 <script lang="ts">
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
 	import CollapsibleCard from '$lib/components/shell/CollapsibleCard.svelte';
+	import UuidCopyPill from '$lib/components/shell/UuidCopyPill.svelte';
 	import { controlStore } from '$lib/stores/control.svelte';
+	import { fmtShardBytes } from '$lib/utils/sharding_helpers';
 
 	interface EditableWorkerSlot {
 		name: string;
@@ -16,6 +18,7 @@
 
 	const allowDownloads = $derived(Boolean(controlStore.serverState?.allow_downloads));
 	const allowRemoteHostPriv = $derived(Boolean(controlStore.serverState?.allow_remote_host_priv));
+	const sharding = $derived(controlStore.serverState?.sharding ?? null);
 
 	const effectiveSlots = $derived.by((): EditableWorkerSlot[] => {
 		const raw = controlStore.getEffective<unknown[]>('slots', []);
@@ -107,25 +110,69 @@
 		</button>
 	{/snippet}
 
-	<div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-xs">
+	<div class="mb-3 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-xs">
 		<span class="font-medium text-base-content/80">Worker startup capabilities:</span>
 		<span
-			class="badge badge-sm border font-mono text-[11px] {allowDownloads
+			class="badge badge-sm h-auto border py-0.5 font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere] {allowDownloads
 				? 'border-success/40 bg-success/15 text-success'
 				: 'border-base-300 bg-base-200 text-base-content/65'}"
 		>
 			allow_downloads: {allowDownloads ? 'enabled' : 'disabled'}
 		</span>
 		<span
-			class="badge badge-sm border font-mono text-[11px] {allowRemoteHostPriv
+			class="badge badge-sm h-auto border py-0.5 font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere] {allowRemoteHostPriv
 				? 'border-warning/45 bg-warning/15 text-warning'
 				: 'border-info/40 bg-info/15 text-info'}"
 			title="Controls whether executable binary paths (server_bin, server_args, python, storage_pools) can be mutated over signed HTTP"
 		>
 			remote_host_priv: {allowRemoteHostPriv ? 'enabled' : 'locked (RCE guard)'}
 		</span>
+		{#if sharding}
+			<span
+				data-testid="worker-sharding-rpc-pill"
+				class="badge badge-sm h-auto border py-0.5 font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere] {sharding.rpc_server_available
+					? 'border-success/40 bg-success/15 text-success'
+					: 'border-warning/45 bg-warning/15 text-warning'}"
+			>
+				rpc_server: {sharding.rpc_server_available
+					? sharding.rpc_server_bin || 'ready'
+					: 'not found'}
+			</span>
+			<span
+				data-testid="worker-sharding-allowlist-pill"
+				class="badge badge-sm h-auto border py-0.5 font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere] {(sharding.allowed_coordinators?.length ?? 0) > 0
+					? 'border-success/40 bg-success/15 text-success'
+					: 'border-warning/45 bg-warning/15 text-warning'}"
+			>
+				allowed_coordinators: {(sharding.allowed_coordinators?.length ?? 0) > 0
+					? sharding.allowed_coordinators!.length
+					: 'none (Mode B locked)'}
+			</span>
+			<span
+				class="badge badge-sm h-auto border py-0.5 font-mono text-[11px] whitespace-normal [overflow-wrap:anywhere] {sharding.allow_experimental_distributed
+					? 'border-info/40 bg-info/15 text-info'
+					: 'border-base-300 bg-base-200 text-base-content/65'}"
+			>
+				experimental_distributed: {sharding.allow_experimental_distributed ? 'enabled' : 'disabled'}
+			</span>
+			<span
+				class="badge badge-sm h-auto border border-base-300 bg-base-200 py-0.5 font-mono text-[11px] whitespace-normal text-base-content/70 [overflow-wrap:anywhere]"
+			>
+				rpc_cache: {fmtShardBytes(sharding.rpc_cache_bytes)}
+			</span>
+			{#if (sharding.protected_processes?.length ?? 0) > 0}
+				<span
+					class="badge badge-sm h-auto border border-info/35 bg-info/10 py-0.5 font-mono text-[11px] whitespace-normal text-info [overflow-wrap:anywhere]"
+				>
+					protected: {sharding.protected_processes!.join(', ')}
+				</span>
+			{/if}
+			{#each sharding.allowed_coordinators ?? [] as coordUuid (coordUuid)}
+				<UuidCopyPill uuid={coordUuid} label="allow" />
+			{/each}
+		{/if}
 		<span class="text-[11px] text-base-content/60 [overflow-wrap:anywhere]">
-			Startup privilege flags are latched on the worker host and cannot be self-escalated over HTTP.
+			Startup privilege flags and Mode B coordinator allowlists are latched on the worker host and cannot be self-escalated over HTTP.
 		</span>
 	</div>
 

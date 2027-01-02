@@ -5,11 +5,71 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { extractShardedModels, formatActiveNodeShardLabel } from '../src/lib/utils/sharding_helpers.ts';
+import {
+	buildPooledShardedSlotDraft,
+	computePooledShardMemoryGib,
+	extractShardedModels,
+	formatActiveNodeShardLabel,
+	isCoordinatorAllowlisted,
+	parseEditableCoordinatorSlots,
+	serializeCoordinatorSlots
+} from '../src/lib/utils/sharding_helpers.ts';
 import { formatTierBadge } from '../src/lib/utils/view_helpers.ts';
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
 const readSrc = (rel) => fs.readFileSync(path.join(SRC_DIR, rel), 'utf8');
+
+test('coordinator sharding slot helpers parse, sum pooled VRAM, and preserve extra slot fields', () => {
+	const parsed = parseEditableCoordinatorSlots([
+		{ name: 'local-gpu', node: 'local', role: 'general', device: 'gpu', memory_gib: 22, max_concurrency: 1, uuid: 'u1', gpus: [0] },
+		{ name: 'cluster-sharded', role: 'reasoning', device: 'gpu', memory_gib: 28, max_concurrency: 1, shard_nodes: ['local', 'worker-a'], allow_cpu_shards: false, uuid: 'u2' }
+	]);
+	assert.equal(parsed.length, 2);
+	assert.equal(parsed[0].sharded, false);
+	assert.equal(parsed[1].sharded, true);
+	assert.deepEqual(parsed[1].shard_nodes, ['local', 'worker-a']);
+
+	assert.equal(computePooledShardMemoryGib(['local', 'worker-a'], { local: 22, 'worker-a': 6 }, 16), 28);
+	const draft = buildPooledShardedSlotDraft(
+		[parsed[0]],
+		{ coordinator_uuid: 'c1', pooled_vram_gib: 28, shard_nodes: ['local', 'worker-a'], per_node_vram_gib: { local: 22, 'worker-a': 6 } },
+		['worker-a']
+	);
+	assert.equal(draft.name, 'cluster-sharded');
+	assert.equal(draft.sharded, true);
+	assert.equal(draft.memory_gib, 28);
+	assert.deepEqual(draft.shard_nodes, ['local', 'worker-a']);
+
+	const serialized = serializeCoordinatorSlots([parsed[0], draft]);
+	assert.deepEqual(serialized[0].gpus, [0]);
+	assert.deepEqual(serialized[1].shard_nodes, ['local', 'worker-a']);
+	assert.equal(serialized[1].allow_cpu_shards, false);
+
+	assert.equal(isCoordinatorAllowlisted(['00000000-0000-4000-8000-000000000701'], '00000000-0000-4000-8000-000000000701'), true);
+	assert.equal(isCoordinatorAllowlisted([], '00000000-0000-4000-8000-000000000701'), false);
+});
+
+test('Control Panel and /models wire Mode B slot builder, worker security badges, SSH authorize, and sharded fit filters', () => {
+	const coordCard = readSrc('lib/components/control/CoordinatorSlotsShardingCard.svelte');
+	for (const pat of [/id="ctrl-models-slots-sharding"/, /data-testid="add-pooled-sharded-slot"/, /allow_cpu_shards/, /\bmin-w-0\b/, /\[overflow-wrap:anywhere\]/]) {
+		assert.match(coordCard, pat);
+	}
+	assert.match(readSrc('lib/components/control/ModelsCleanupPanel.svelte'), /CoordinatorSlotsShardingCard/);
+	assert.match(readSrc('lib/utils/nav_sections_data.ts'), /ctrl-models-slots-sharding/);
+
+	const workerCard = readSrc('lib/components/control/WorkerSlotsHardwareCard.svelte');
+	for (const pat of [/allowed_coordinators/, /rpc_server_available/, /allow_experimental_distributed/, /rpc_cache_bytes/]) {
+		assert.match(workerCard, pat);
+	}
+	assert.match(readSrc('lib/components/control/NodesControlPanel.svelte'), /authorize_sharding/);
+	assert.match(readSrc('lib/components/nodes/NodeWizardModal.svelte'), /allowed_coordinators|Mode B/);
+
+	assert.match(readSrc('lib/components/models/ScorecardsTable.svelte'), /'sharded'/);
+	assert.match(readSrc('lib/components/models/FleetFitCalibratePanel.svelte'), /'sharded'/);
+	assert.match(readSrc('lib/components/models/ModelFinderPanel.svelte'), /sharded/);
+	assert.match(readSrc('lib/components/models/ModelDownloadPlanCard.svelte'), /fit_mode/);
+	assert.match(readSrc('lib/components/models/ModelPrunePanel.svelte'), /rpc_cache_reclaimable_bytes/);
+});
 
 test('ShardedModelsCard, SlotsTable, NodeCard, and /nodes wire sharded UI with strict containment', () => {
 	const card = readSrc('lib/components/nodes/ShardedModelsCard.svelte');
