@@ -414,7 +414,10 @@ async fn passive_proxy_records_joint_arm_for_agent_plus_bridge_tools_and_skips_p
             |r| r.get(0),
         )
         .unwrap_or(0);
-    assert_eq!(opencode_cnt, 1, "expected passive opencode + blender-mcp joint row");
+    assert_eq!(
+        opencode_cnt, 1,
+        "expected passive opencode + blender-mcp joint row"
+    );
 
     let claude_cnt: i64 = conn
         .query_row(
@@ -423,7 +426,10 @@ async fn passive_proxy_records_joint_arm_for_agent_plus_bridge_tools_and_skips_p
             |r| r.get(0),
         )
         .unwrap_or(0);
-    assert!(claude_cnt >= 1, "expected passive claude->claude-code + kicad-mcp joint row");
+    assert!(
+        claude_cnt >= 1,
+        "expected passive claude->claude-code + kicad-mcp joint row"
+    );
 
     let unknown_or_bench: i64 = conn
         .query_row(

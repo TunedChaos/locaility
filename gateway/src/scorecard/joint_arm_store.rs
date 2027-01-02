@@ -335,15 +335,7 @@ pub fn record_joint_arm_lineage_outcome(
             task_tier,
         );
         upsert_single_joint_level(
-            conn,
-            &key,
-            weight,
-            passed,
-            escalated,
-            latency_ms,
-            tok_s,
-            wh,
-            ewma_alpha,
+            conn, &key, weight, passed, escalated, latency_ms, tok_s, wh, ewma_alpha,
         )?;
     }
     Ok(())

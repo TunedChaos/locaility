@@ -300,9 +300,9 @@ pub(crate) async fn run_translated_chat(
         }
         let task_id = record.task_id.clone();
         state
-        .usage
-        .append_record_with_joint(record, passive_joint)
-        .await;
+            .usage
+            .append_record_with_joint(record, passive_joint)
+            .await;
         if let Some(id) = live_req_id {
             state.live.remove_slot_if(&dispatch.slot_name, Some(id));
         }

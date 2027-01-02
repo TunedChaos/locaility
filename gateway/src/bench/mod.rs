@@ -17,6 +17,7 @@ pub mod energy_window;
 mod energy_window_tests;
 pub mod ladder;
 pub mod media_probe;
+pub mod media_probe_3d_video;
 mod promote;
 mod report;
 mod speed;

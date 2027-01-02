@@ -109,7 +109,7 @@ pub fn role_to_tier(role: &str) -> Tier {
     match role.trim().to_ascii_lowercase().as_str() {
         "triage" | "small" | "fast" | "audio-stt" | "audio-tts" => Tier::Small,
         "writing" | "medium" | "prose" | "general" | "gui-control" | "vector-2d" | "analytics"
-        | "accounting" | "vision-vqa" | "audio-speech" | "image-gen" => Tier::Medium,
+        | "accounting" | "vision-vqa" | "audio-speech" | "image-gen" | "3d-gen" => Tier::Medium,
         _ => Tier::Large,
     }
 }

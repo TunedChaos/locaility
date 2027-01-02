@@ -1094,6 +1094,70 @@
           "case_sensitive": true
         }
       }
+    ],
+    "3d-gen": [
+      {
+        "id": "mesh-3d-lowpoly-crate",
+        "tier": "small",
+        "endpoint": "/v1/3d/generations",
+        "prompt": "A low-poly wooden storage crate with chamfered corners on a neutral studio pedestal",
+        "verifier": {
+          "type": "media_glb",
+          "min_bytes": 64
+        }
+      },
+      {
+        "id": "mesh-3d-mechanical-gear",
+        "tier": "medium",
+        "endpoint": "/v1/3d/generations",
+        "prompt": "A machined steel 12-tooth spur gear with central bore hub",
+        "verifier": {
+          "type": "media_glb",
+          "min_bytes": 64
+        }
+      },
+      {
+        "id": "mesh-3d-ceramic-teapot",
+        "tier": "large",
+        "endpoint": "/v1/3d/generations",
+        "prompt": "A glazed ceramic teapot with curved spout, lid knob, and ear handle",
+        "verifier": {
+          "type": "media_glb",
+          "min_bytes": 64
+        }
+      }
+    ],
+    "video-gen": [
+      {
+        "id": "video-gen-ocean-ripples",
+        "tier": "small",
+        "endpoint": "/v1/videos/generations",
+        "prompt": "Gentle ocean water ripples reflecting warm golden hour sunlight",
+        "verifier": {
+          "type": "media_mp4",
+          "min_bytes": 64
+        }
+      },
+      {
+        "id": "video-gen-rotating-cube",
+        "tier": "medium",
+        "endpoint": "/v1/videos/generations",
+        "prompt": "A brushed aluminum cube slowly rotating clockwise on a dark turntable",
+        "verifier": {
+          "type": "media_mp4",
+          "min_bytes": 64
+        }
+      },
+      {
+        "id": "video-gen-campfire-sparks",
+        "tier": "large",
+        "endpoint": "/v1/videos/generations",
+        "prompt": "Glowing embers and subtle sparks rising from a quiet night campfire",
+        "verifier": {
+          "type": "media_mp4",
+          "min_bytes": 64
+        }
+      }
     ]
   }
 }

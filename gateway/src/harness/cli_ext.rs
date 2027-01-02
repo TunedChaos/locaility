@@ -310,9 +310,10 @@ pub(super) fn cmd_run(argv: &[String], state_dir: &Path) -> i32 {
             "--read-only" => opts.read_only = true,
             "--verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOn,
             "--no-verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOff,
-            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k)
-                .and_then(|v| v.parse::<u32>().map_err(|_| "invalid --max-verify-rounds".into()))
-            {
+            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<u32>()
+                    .map_err(|_| "invalid --max-verify-rounds".into())
+            }) {
                 Ok(n) => opts.max_verify_rounds = Some(n.clamp(1, 5)),
                 Err(e) => {
                     eprintln!("locaility harness run: {e}");
@@ -419,9 +420,10 @@ pub(super) fn cmd_test_drive(argv: &[String], state_dir: &Path) -> i32 {
             "--record-priors" => opts.record_priors = true,
             "--verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOn,
             "--no-verify-bridge" => opts.verify_bridge = BridgeVerifyMode::ForceOff,
-            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k)
-                .and_then(|v| v.parse::<u32>().map_err(|_| "invalid --max-verify-rounds".into()))
-            {
+            "--max-verify-rounds" => match take_opt_val(argv, &mut i, inline, k).and_then(|v| {
+                v.parse::<u32>()
+                    .map_err(|_| "invalid --max-verify-rounds".into())
+            }) {
                 Ok(n) => opts.max_verify_rounds = Some(n.clamp(1, 5)),
                 Err(e) => {
                     eprintln!("locaility harness test-drive: {e}");

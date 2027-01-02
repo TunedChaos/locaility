@@ -60,7 +60,12 @@ pub fn is_tool_venv_downloaded(model: &ModelSpec) -> bool {
             return false;
         }
     }
-    let Some(src) = model.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(src) = model
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return true;
     };
     if expand_home(src).exists() {
@@ -268,10 +273,7 @@ fn parse_incoming_media_request(
             .get("response_format")
             .and_then(Value::as_str)
             .map(|s| s.trim().to_ascii_lowercase()),
-        frames: val
-            .get("frames")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32),
+        frames: val.get("frames").and_then(Value::as_u64).map(|v| v as u32),
         fps: val.get("fps").and_then(Value::as_u64).map(|v| v as u32),
         image_bytes: None,
     })
@@ -459,12 +461,7 @@ async fn handle_generation(
     };
     let out_bytes = match fs::read(&final_path) {
         Ok(b) if !b.is_empty() => b,
-        _ => {
-            return media_err(
-                StatusCode::BAD_GATEWAY,
-                "tool emitted empty media artifact",
-            )
-        }
+        _ => return media_err(StatusCode::BAD_GATEWAY, "tool emitted empty media artifact"),
     };
 
     let mut resp = if parsed.response_format.as_deref() == Some("b64_json") {

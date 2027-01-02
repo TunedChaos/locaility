@@ -349,9 +349,7 @@ fn parse_kicad_drc_violations(drc_path: &Path) -> Option<String> {
 fn find_vlm_critic_model(cfg: &Config) -> Option<String> {
     cfg.models
         .iter()
-        .find(|(name, spec)| {
-            effective_model_modalities(name, spec).contains(&Modality::ImageIn)
-        })
+        .find(|(name, spec)| effective_model_modalities(name, spec).contains(&Modality::ImageIn))
         .map(|(name, _)| name.clone())
 }
 
@@ -404,14 +402,13 @@ fn query_local_vlm_render_critic(
                 .build()
                 .ok()?;
             let hdrs = [
-                (
-                    "X-LOCAILITY-Facet",
-                    "vision/render-critique/qa".to_string(),
-                ),
+                ("X-LOCAILITY-Facet", "vision/render-critique/qa".to_string()),
                 ("X-LOCAILITY-Agent", "locaility-render-critic".to_string()),
             ];
-            rt.block_on(crate::http_client::post_json(&url_owned, &hdrs, &payload, 30.0))
-                .ok()
+            rt.block_on(crate::http_client::post_json(
+                &url_owned, &hdrs, &payload, 30.0,
+            ))
+            .ok()
         })
         .join()
         .ok()

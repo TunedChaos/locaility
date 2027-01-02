@@ -591,13 +591,14 @@ pub(crate) async fn run_load_with_origin(
             (err, _) => {
                 let failed_node = st.slots[slot_idx].node.clone();
                 let is_sharded = !st.slots[slot_idx].shard_nodes.is_empty();
-                let (is_capacity, detail, gw_error) = crate::sched_load_guard::classify_load_failure(
-                    &inner,
-                    &failed_node,
-                    is_sharded,
-                    &model,
-                    err,
-                );
+                let (is_capacity, detail, gw_error) =
+                    crate::sched_load_guard::classify_load_failure(
+                        &inner,
+                        &failed_node,
+                        is_sharded,
+                        &model,
+                        err,
+                    );
                 {
                     st.slots[slot_idx].state = SlotState::Error;
                     // Issue #34: report the failure while the model is

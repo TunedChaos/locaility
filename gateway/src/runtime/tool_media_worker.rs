@@ -204,10 +204,8 @@ pub(super) struct ScratchMediaDir {
 impl ScratchMediaDir {
     pub(super) fn new(prefix: &str) -> Result<Self, String> {
         let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "locaility-{prefix}-{}-{seq}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("locaility-{prefix}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|e| format!("create scratch dir: {e}"))?;
         #[cfg(unix)]
         {
@@ -236,7 +234,11 @@ pub(super) struct WarmMediaWorker {
 }
 
 impl WarmMediaWorker {
-    pub(super) fn spawn(venv_dir: &Path, capability: &str, model_dir: &Path) -> Result<Self, String> {
+    pub(super) fn spawn(
+        venv_dir: &Path,
+        capability: &str,
+        model_dir: &Path,
+    ) -> Result<Self, String> {
         let py = crate::finder::tool_recipe::venv_python_path(venv_dir);
         if !py.is_file() {
             return Err(format!(
@@ -280,7 +282,11 @@ impl WarmMediaWorker {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    pub(super) async fn execute(&mut self, req: &Value, timeout: Duration) -> Result<Value, String> {
+    pub(super) async fn execute(
+        &mut self,
+        req: &Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
         line.push('\n');
         self.stdin

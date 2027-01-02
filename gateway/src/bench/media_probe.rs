@@ -431,6 +431,27 @@ pub async fn run_media_case_with_headers(
             .unwrap_or_default();
             ("application/json".to_string(), body)
         }
+        "/v1/3d/generations" => {
+            let body = serde_json::to_vec(&json!({
+                "model": model,
+                "prompt": case.prompt,
+                "format": "glb",
+            }))
+            .unwrap_or_default();
+            ("application/json".to_string(), body)
+        }
+        "/v1/videos/generations" => {
+            let body = serde_json::to_vec(&json!({
+                "model": model,
+                "prompt": case.prompt,
+                "frames": 17,
+                "fps": 12,
+                "width": 256,
+                "height": 256,
+            }))
+            .unwrap_or_default();
+            ("application/json".to_string(), body)
+        }
         other => {
             return media_failed(
                 case,
@@ -512,6 +533,18 @@ pub async fn run_media_case_with_headers(
             let (ok, det) = verify_png_response(&collected, *width, *height, *min_bytes);
             let img_units = ((u64::from(*width) * u64::from(*height)) / 256).max(1);
             (ok, det, img_units)
+        }
+        (Verifier::MediaGlb { min_bytes }, _) => {
+            let (ok, det) =
+                crate::bench::media_probe_3d_video::verify_glb_response(&collected, *min_bytes);
+            let mesh_units = ((collected.len() / 64).max(1)) as u64;
+            (ok, det, mesh_units)
+        }
+        (Verifier::MediaMp4 { min_bytes }, _) => {
+            let (ok, det) =
+                crate::bench::media_probe_3d_video::verify_mp4_response(&collected, *min_bytes);
+            let vid_units = ((collected.len() / 128).max(1)) as u64;
+            (ok, det, vid_units)
         }
         (ver, "/v1/audio/transcriptions" | "/v1/audio/translations") => {
             let transcript = serde_json::from_slice::<Value>(&collected)

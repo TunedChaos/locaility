@@ -271,7 +271,10 @@ async fn tool_media_serve_custom_run_template_executes_without_shell_and_support
     .unwrap();
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let tpl = format!("{} {{model_dir}} \"{{input}}\" {{output}}", runner.display());
+    let tpl = format!(
+        "{} {{model_dir}} \"{{input}}\" {{output}}",
+        runner.display()
+    );
     let app = build_tool_media_router(ToolMediaServeArgs {
         host: "127.0.0.1".to_string(),
         port: 0,

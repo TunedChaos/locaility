@@ -422,7 +422,10 @@ mod tests {
         assert_eq!(r.name, "trellis-image-large");
         assert_eq!(r.current_backend, "cuda");
         assert_eq!(r.target_backend, "rocm");
-        assert!(r.needs_repair, "CUDA venv on AMD host must flag needs_repair");
+        assert!(
+            r.needs_repair,
+            "CUDA venv on AMD host must flag needs_repair"
+        );
         assert!(r.snapshot_cached, "cached HF snapshot must be detected");
         assert!(
             r.commands.iter().any(|c| c.contains("--clear")),
@@ -443,8 +446,7 @@ mod tests {
         let rc = cmd_repair_tools(&["--dry-run".to_string()], &dir).unwrap();
         assert_eq!(rc, 0);
         let missing_err =
-            cmd_repair_tools(&["--tool".to_string(), "nonexistent".to_string()], &dir)
-                .unwrap_err();
+            cmd_repair_tools(&["--tool".to_string(), "nonexistent".to_string()], &dir).unwrap_err();
         assert_eq!(missing_err.code, 2);
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -138,6 +138,7 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
         &bin_dir.join("opencode"),
         &format!(
             "#!/bin/sh\n\
+             cd \"{}\" || exit 1\n\
              all_args=\"$*\"\n\
              case \"$all_args\" in\n\
                *\"missing mounting holes\"*)\n\
@@ -154,6 +155,7 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
                  ;;\n\
              esac\n\
              exit 0\n",
+            cwd.display(),
             step_file.display(),
             step_file.display(),
             step_file.display()
@@ -220,11 +222,9 @@ fn auto_mode_openscad_closed_loop_repairs_compile_and_vlm_defect_and_cleans_scra
     assert!(!rep.bridge_verification[1].passed);
     assert_eq!(rep.bridge_verification[2].vlm_passed, Some(true));
     assert!(rep.bridge_verification[2].passed);
-    assert!(
-        fs::read_to_string(cwd.join("bracket.scad"))
-            .unwrap()
-            .contains("MOUNT_HOLES")
-    );
+    assert!(fs::read_to_string(cwd.join("bracket.scad"))
+        .unwrap()
+        .contains("MOUNT_HOLES"));
     assert!(
         !cwd.join("preview.png").exists(),
         "temporary preview.png must never pollute user cwd"
