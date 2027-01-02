@@ -475,20 +475,13 @@ pub fn spawn_with_usage(
                 )
             };
             if interval_s > 0.0 {
-                let (cfg_snap, nodes): (Config, Vec<(String, NodeConfig)>) = {
-                    let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
-                    let nodes = cfg
-                        .nodes
-                        .iter()
-                        .filter(|(name, _)| name.as_str() != "local")
-                        .map(|(name, node)| (name.clone(), node.clone()))
-                        .collect();
-                    (cfg.clone(), nodes)
-                };
-                if cfg_snap.runtime != "static" {
+                let runtime_non_static =
+                    cfg.read().unwrap_or_else(|e| e.into_inner()).runtime != "static";
+                if runtime_non_static {
                     if let Ok(Ok(info)) =
                         tokio::task::spawn_blocking(crate::hardware::detect_info).await
                     {
+                        let cfg_snap = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
                         let cap = crate::hardware_caps::capability_from_info(info);
                         crate::hardware_caps::log_node_drift(
                             &scheduler.node_capabilities(),
@@ -499,11 +492,30 @@ pub fn spawn_with_usage(
                         scheduler.update_node_capability("local", cap);
                     }
                 }
+                let (cfg_snap, nodes): (Config, Vec<(String, NodeConfig)>) = {
+                    let cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
+                    let nodes = cfg
+                        .nodes
+                        .iter()
+                        .filter(|(name, _)| name.as_str() != "local")
+                        .map(|(name, node)| (name.clone(), node.clone()))
+                        .collect();
+                    (cfg.clone(), nodes)
+                };
                 for (name, node) in &nodes {
                     health.ensure_node(name, &node.url);
                 }
                 for (name, node) in &nodes {
-                    match probe_once_report(name, node, timeout_s).await {
+                    let outcome = probe_once_report(name, node, timeout_s).await;
+                    if !cfg
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .nodes
+                        .contains_key(name)
+                    {
+                        continue;
+                    }
+                    match outcome {
                         Ok(report) => {
                             if health.record_probe_report(name, &report) {
                                 scheduler.mark_node_up(name);
@@ -546,6 +558,14 @@ pub fn spawn_with_usage(
                                 .await
                             {
                                 Ok(cap) => {
+                                    if !cfg
+                                        .read()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .nodes
+                                        .contains_key(name)
+                                    {
+                                        continue;
+                                    }
                                     crate::hardware_caps::log_node_drift(
                                         &scheduler.node_capabilities(),
                                         &cfg_snap,
@@ -574,19 +594,19 @@ pub fn spawn_with_usage(
                 // Re-read live config keys before pruning so nodes added concurrently via
                 // /admin/nodes/discover, /admin/reload, or /admin/control/nodes while this
                 // cycle awaited detect_info() or remote probes are never pruned away.
-                let keep: Vec<String> = {
-                    let live_cfg = cfg.read().unwrap_or_else(|e| e.into_inner());
-                    live_cfg
-                        .nodes
-                        .keys()
-                        .filter(|name| name.as_str() != "local")
-                        .cloned()
-                        .collect()
-                };
+                let current_cfg = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let keep: Vec<String> = current_cfg
+                    .nodes
+                    .keys()
+                    .filter(|name| name.as_str() != "local")
+                    .cloned()
+                    .collect();
                 health.prune(&keep);
                 scheduler.node_capabilities().prune(&keep);
                 crate::sharding::health::probe_active_worker_rpc_sessions(
-                    &cfg_snap, &scheduler, &health,
+                    &current_cfg,
+                    &scheduler,
+                    &health,
                 )
                 .await;
             }

@@ -569,3 +569,108 @@ async fn probe_once_report_reads_scorecard_summaries_from_worker_health() {
     assert_eq!(report.scorecard_summaries[0].model_id, "qwen-coder");
     srv.abort();
 }
+
+#[tokio::test]
+async fn spawn_prune_re_reads_live_config_after_in_flight_probes() {
+    use axum::{routing::get, Json, Router};
+    use tokio::sync::Notify;
+
+    let in_probe = Arc::new(Notify::new());
+    let release_probe = Arc::new(Notify::new());
+    let probes_finished = Arc::new(Notify::new());
+    let hw_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let in_probe_h = in_probe.clone();
+    let release_probe_h = release_probe.clone();
+    let hw_hits_h = hw_hits.clone();
+    let probes_finished_h = probes_finished.clone();
+
+    let app = Router::new()
+        .route(
+            "/health",
+            get(move || {
+                let in_probe = in_probe_h.clone();
+                let release_probe = release_probe_h.clone();
+                async move {
+                    in_probe.notify_one();
+                    release_probe.notified().await;
+                    Json(json!({"status": "ok", "version": "0.42.2"}))
+                }
+            }),
+        )
+        .route(
+            "/hardware",
+            get(move || {
+                let hw_hits = hw_hits_h.clone();
+                let probes_finished = probes_finished_h.clone();
+                async move {
+                    if hw_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= 1 {
+                        probes_finished.notify_one();
+                    }
+                    Json(json!({"cpu_cores": 8, "ram_gib": 32.0, "gpus": []}))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let url = format!("http://{addr}");
+    let cfg = test_cfg(Vec::new(), BTreeMap::new());
+    {
+        let mut c = cfg.write().unwrap();
+        c.gateway.node_health_interval_s = 30.0;
+        c.gateway.node_health_timeout_s = 3.0;
+        c.nodes.insert("existing".to_string(), node_cfg(&url));
+        c.nodes.insert("stale-removed".to_string(), node_cfg(&url));
+    }
+    let sched = Scheduler::new(cfg.clone(), Controller::Static);
+    let health = Arc::new(NodeHealth::new());
+    let task = spawn(cfg.clone(), sched.clone(), health.clone());
+
+    // Wait until the health loop is mid-cycle (after snapshotting initial nodes).
+    tokio::time::timeout(Duration::from_secs(3), in_probe.notified())
+        .await
+        .expect("health loop entered first /health probe");
+
+    // Simulate concurrent POST /admin/nodes/discover + config reload mid-cycle.
+    {
+        let mut c = cfg.write().unwrap();
+        c.nodes.remove("stale-removed");
+        c.nodes
+            .insert("discovered-mid-cycle".to_string(), node_cfg(&url));
+        health.sync_config(&c.nodes);
+    }
+
+    release_probe.notify_waiters();
+    // Release the second pre-snapshotted node ("stale-removed") when it enters /health.
+    tokio::time::timeout(Duration::from_secs(3), in_probe.notified())
+        .await
+        .expect("health loop entered second /health probe");
+    release_probe.notify_waiters();
+
+    tokio::time::timeout(Duration::from_secs(3), probes_finished.notified())
+        .await
+        .expect("both pre-snapshotted nodes finished /hardware probes");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let names: Vec<String> = health
+        .snapshot(&[])
+        .iter()
+        .map(|e| e["name"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "discovered-mid-cycle".to_string(),
+            "existing".to_string()
+        ],
+        "end-of-cycle prune must preserve nodes discovered mid-cycle and prune nodes removed mid-cycle"
+    );
+
+    task.abort();
+    srv.abort();
+}
