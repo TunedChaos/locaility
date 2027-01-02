@@ -212,7 +212,7 @@ pub(crate) async fn stage_model_to_node(
         Ok(n) => n,
         Err(resp) => return resp,
     };
-    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(payload) = crate::safe_json::parse_bounded_json_object(&body, 1024 * 1024) else {
         return json_response(
             StatusCode::BAD_REQUEST,
             &json!({"error": {"message": "invalid JSON", "code": "invalid_request"}}),

@@ -131,14 +131,15 @@ fn read_json(body: &Bytes) -> Result<Value, GatewayError> {
     if body.is_empty() {
         return Err(GatewayError::invalid_request("empty request body"));
     }
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|_| GatewayError::invalid_request("request body is not valid JSON"))?;
-    if !value.is_object() {
-        return Err(GatewayError::invalid_request(
-            "request body is not a JSON object",
-        ));
+    match crate::safe_json::parse_bounded_json_object(body, 1024 * 1024) {
+        Ok(value) => Ok(value),
+        Err(msg) if msg == "request body is not a JSON object" => Err(
+            GatewayError::invalid_request("request body is not a JSON object"),
+        ),
+        Err(_) => Err(GatewayError::invalid_request(
+            "request body is not valid JSON",
+        )),
     }
-    Ok(value)
 }
 
 fn str_field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {

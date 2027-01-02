@@ -25,20 +25,20 @@ pub(crate) fn parse_json_body(body: &Bytes) -> Result<(Bytes, Value), GatewayErr
     if body.is_empty() {
         return Err(GatewayError::invalid_request("empty request body"));
     }
-    let value: Value = match serde_json::from_slice(body) {
-        Ok(value) => value,
-        Err(_) => {
-            return Err(GatewayError::invalid_request(
-                "request body is not valid JSON",
-            ))
-        }
-    };
-    if !value.is_object() {
-        return Err(GatewayError::invalid_request(
-            "request body is not a JSON object",
-        ));
+    match crate::safe_json::parse_bounded_json_object_with_limits(
+        body,
+        128 * 1024 * 1024,
+        64,
+        65_536,
+    ) {
+        Ok(value) => Ok((body.clone(), value)),
+        Err(msg) if msg == "request body is not a JSON object" => Err(
+            GatewayError::invalid_request("request body is not a JSON object"),
+        ),
+        Err(_) => Err(GatewayError::invalid_request(
+            "request body is not valid JSON",
+        )),
     }
-    Ok((body.clone(), value))
 }
 
 /// The reporting agent: the X-LOCAILITY-Agent header, else the body "user"

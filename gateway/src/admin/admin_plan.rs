@@ -301,7 +301,12 @@ pub(crate) async fn admin_plan(
     if !admin::authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let raw_val: Value = match serde_json::from_slice(&body) {
+    let raw_val: Value = match crate::safe_json::parse_bounded_json_object_with_limits(
+        &body,
+        4 * 1024 * 1024,
+        32,
+        8_192,
+    ) {
         Ok(v) => v,
         Err(_) => {
             return json_response(

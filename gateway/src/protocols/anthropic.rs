@@ -19,9 +19,14 @@ pub(crate) use stream::AnthropicTranslator;
 
 /// POST /v1/messages handler.
 pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let mut req: Value = match serde_json::from_slice::<Value>(&body) {
-        Ok(req) if req.is_object() => req,
-        _ => {
+    let mut req: Value = match crate::safe_json::parse_bounded_json_object_with_limits(
+        &body,
+        128 * 1024 * 1024,
+        64,
+        65_536,
+    ) {
+        Ok(req) => req,
+        Err(_) => {
             return anthropic_error_response(
                 StatusCode::BAD_REQUEST,
                 "request body is not a JSON object",

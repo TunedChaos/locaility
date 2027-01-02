@@ -31,12 +31,15 @@ fn read_json(body: &Bytes) -> Result<Value, GatewayError> {
     if body.is_empty() {
         return Err(GatewayError::invalid_request("empty body"));
     }
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|e| GatewayError::invalid_request(format!("invalid JSON body: {e}")))?;
-    if !value.is_object() {
-        return Err(GatewayError::invalid_request("body must be a JSON object"));
+    match crate::safe_json::parse_bounded_json_object(body, 1024 * 1024) {
+        Ok(value) => Ok(value),
+        Err(msg) if msg == "request body is not a JSON object" => {
+            Err(GatewayError::invalid_request("body must be a JSON object"))
+        }
+        Err(e) => Err(GatewayError::invalid_request(format!(
+            "invalid JSON body: {e}"
+        ))),
     }
-    Ok(value)
 }
 
 /// First non-empty string value for `key`, if any.

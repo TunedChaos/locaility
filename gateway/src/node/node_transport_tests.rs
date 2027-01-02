@@ -71,8 +71,9 @@ fn hmac_sha256_matches_rfc4231_cases() {
 #[test]
 fn canonical_request_format() {
     let body = b"{\"model\":\"m\"}";
-    let canonical = canonical_request("post", "/load?x=1", "1700000000", "abc123", body);
-    let expected = format!("POST\n/load?x=1\n1700000000\nabc123\n{}", sha256_hex(body));
+    let nonce = generate_nonce();
+    let canonical = canonical_request("post", "/load?x=1", "1700000000", &nonce, body);
+    let expected = format!("POST\n/load?x=1\n1700000000\n{nonce}\n{}", sha256_hex(body));
     assert_eq!(canonical, expected);
 }
 
@@ -363,12 +364,13 @@ fn replay_detection_and_rotation_keys() {
 fn replay_cache_prunes_and_bounds() {
     let now = 1_000_000;
     let mut cache = ReplayCache::new();
+    let expired_nonce = generate_nonce();
     // Entry outside the skew window is pruned on the next check.
     cache
         .entries
-        .push_back(("old-nonce".to_string(), now - DEFAULT_MAX_SKEW_S - 1));
+        .push_back((expired_nonce.clone(), now - DEFAULT_MAX_SKEW_S - 1));
     assert!(cache
-        .check_and_record("old-nonce", now, now, DEFAULT_MAX_SKEW_S)
+        .check_and_record(&expired_nonce, now, now, DEFAULT_MAX_SKEW_S)
         .is_ok());
     assert_eq!(cache.len(), 1);
     // Bound: filling past MAX_REPLAY_ENTRIES evicts the oldest.
@@ -376,8 +378,9 @@ fn replay_cache_prunes_and_bounds() {
     for i in 0..MAX_REPLAY_ENTRIES {
         cache.entries.push_back((format!("n{i}"), now));
     }
+    let fresh_nonce = generate_nonce();
     assert!(cache
-        .check_and_record("fresh", now, now, DEFAULT_MAX_SKEW_S)
+        .check_and_record(&fresh_nonce, now, now, DEFAULT_MAX_SKEW_S)
         .is_ok());
     assert_eq!(cache.len(), MAX_REPLAY_ENTRIES);
     // The evicted slot freed space for the fresh nonce.

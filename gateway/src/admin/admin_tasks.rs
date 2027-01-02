@@ -34,9 +34,9 @@ pub async fn hold(
     let payload: Value = if body.is_empty() {
         json!({})
     } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(v) if v.is_object() => v,
-            Ok(_) => {
+        match crate::safe_json::parse_bounded_json_object(&body, 256 * 1024) {
+            Ok(v) => v,
+            Err(msg) if msg == "request body is not a JSON object" => {
                 return GatewayError::invalid_request("request body must be a JSON object")
                     .into_response();
             }
