@@ -67,6 +67,14 @@ Dispatch uses LLM-aware adaptive load balancing (`gateway.load_balancing.mode: "
 
 Discovery (`discovery.mode` of `static` default, `file`, or `env`, plus `discovery.file`, `env_var`, `seeds`, `refresh_s`) merges a JSON node list at startup and on `POST /admin/nodes/discover`. Static `nodes` entries always win name collisions and are reported as `overridden`.
 
+### Opt-in coordinator identity and LAN mDNS advertisement
+
+Single-machine and worker-only installs advertise nothing on the network by default. To make a coordinator discoverable on a trusted LAN without exposing `/admin/*` or `/dashboard`:
+
+- **Identity (`0600` Ed25519):** `locaility coordinator identity` initializes `<state_dir>/identity/coordinator.{key,pub}` (`0600`) and prints the public ID (`32-hex`) and `sha256:<64-hex>` fingerprint.
+- **Encrypted LAN listener (`gateway.lan`):** `locaility coordinator advertise on` (pass `--yes` or `--enable-lan-listener` when `gateway.host` is loopback) opens the dedicated `locaility-lan-v1` authenticated AEAD listener on `gateway.lan.host:gateway.lan.port` (default `0.0.0.0:18769`, optional `allowed_cidrs` such as `192.0.2.0/24` and `2001:db8::/64`) while keeping `/admin/*` and `/dashboard` loopback-only (`403 lan_admin_forbidden` on LAN).
+- **mDNS DNS-SD (`_locaility._tcp.local.`):** publishes `PTR`, `SRV`, `TXT` (`v=1`, `id`, `fp=sha256:<64-hex>`, `proto=lan-aead-v1`, `api=1`, `ver`, `role=coordinator`, `slots`), `A`, and `AAAA` records (for example target `coordinator.example.local`) across active non-virtual LAN interfaces (`gateway.lan.interfaces`), and sends a `TTL=0` goodbye packet on shutdown or drain. Inspect or toggle with `locaility coordinator status` and `locaility coordinator advertise on|off|status`.
+
 ## 3. Transport security
 
 Layers stack on top of bearer auth:

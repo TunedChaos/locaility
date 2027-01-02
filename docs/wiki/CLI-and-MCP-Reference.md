@@ -55,6 +55,7 @@ locaility harness            # 44-harness catalog, auto-pool router, companion 3
 locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui
+locaility coordinator        # coordinator Ed25519 identity and opt-in _locaility._tcp.local. LAN mDNS advertisement (status|identity|advertise)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review

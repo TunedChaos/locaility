@@ -90,6 +90,7 @@ mod http_client;
 mod http_security;
 mod inflight_cancel;
 mod kit;
+mod lan;
 mod lb;
 mod licensing;
 mod live;
@@ -660,6 +661,12 @@ async fn run_gateway(args_vec: Vec<String>) {
     // socket, and worker-mode pusher when coordinator_event_url is set.
     let (webhook_dispatcher, event_socket_path, event_socket_task) =
         gateway_boot::spawn_event_fanout(&app_state, &state_dir);
+    // Opt-in authenticated encrypted LAN listener and mDNS coordinator
+    // advertisement (issue #168). Off by default on single-machine installs.
+    app_state
+        .lan_runtime
+        .reconcile(&app_state, &state_dir)
+        .await;
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -701,6 +708,7 @@ async fn run_gateway(args_vec: Vec<String>) {
             .events
             .emit(events::NODE_DRAINING, serde_json::json!({}));
     }
+    app_state.lan_runtime.shutdown().await;
     app_state
         .events
         .emit(events::GATEWAY_STOPPING, serde_json::json!({}));

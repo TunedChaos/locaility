@@ -143,6 +143,8 @@ fn default_discovery_mode() -> String {
     "static".to_string()
 }
 
+pub use crate::lan::LanGatewayConfig;
+
 /// The "gateway" block (spec 4). All fields have defaults.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -239,6 +241,10 @@ pub struct GatewayConfig {
     /// Optional nested `gateway.router` alias normalized into top-level `Config::router`.
     #[serde(default)]
     pub router: Option<serde_json::Value>,
+    /// Issue #168: opt-in authenticated encrypted LAN listener and mDNS
+    /// coordinator advertisement. Defaults keep the gateway loopback-only.
+    #[serde(default)]
+    pub lan: LanGatewayConfig,
 }
 
 impl Default for GatewayConfig {
@@ -275,6 +281,7 @@ impl Default for GatewayConfig {
             load_balancing: crate::lb::LoadBalancingConfig::default(),
             loop_guard: crate::loop_guard::LoopGuardConfig::default(),
             router: None,
+            lan: LanGatewayConfig::default(),
         }
     }
 }

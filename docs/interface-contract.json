@@ -456,6 +456,7 @@
       "bench",
       "completions",
       "configure",
+      "coordinator",
       "credits",
       "db",
       "detect",

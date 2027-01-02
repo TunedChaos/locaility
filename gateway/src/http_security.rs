@@ -342,6 +342,7 @@ fn is_mutating_or_upgrade(method: &Method, headers: &HeaderMap) -> bool {
             let t = v.trim();
             t.eq_ignore_ascii_case("websocket")
                 || t.eq_ignore_ascii_case(crate::rpc_tunnel::protocol::UPGRADE_PROTOCOL)
+                || t.eq_ignore_ascii_case(crate::lan::UPGRADE_LAN_PROTOCOL)
         })
     {
         return true;
