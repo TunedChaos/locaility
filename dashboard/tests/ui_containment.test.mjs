@@ -290,4 +290,14 @@ test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsiv
 
 	assert.match(overview, /data-testid="overview-loop-aborts"/);
 	assert.match(overview, /data-testid="overview-subagent-usage"/);
+
+	const coordCard = readSrc('lib/components/nodes/CoordinatorSelectionCard.svelte');
+	assert.match(coordCard, /\bw-full\b[^"]*\bmin-w-0\b/);
+	assert.match(coordCard, /\[overflow-wrap:anywhere\]/);
+	assert.match(coordCard, /\/admin\/coordinators/);
+
+	const discCard = readSrc('lib/components/control/NodesDiscoveryCard.svelte');
+	assert.match(discCard, /gateway\.lan\.enabled/);
+	assert.match(discCard, /gateway\.lan\.advertise/);
+	assert.match(discCard, /\[overflow-wrap:anywhere\]/);
 });

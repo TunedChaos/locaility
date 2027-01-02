@@ -75,6 +75,15 @@ Single-machine and worker-only installs advertise nothing on the network by defa
 - **Encrypted LAN listener (`gateway.lan`):** `locaility coordinator advertise on` (pass `--yes` or `--enable-lan-listener` when `gateway.host` is loopback) opens the dedicated `locaility-lan-v1` authenticated AEAD listener on `gateway.lan.host:gateway.lan.port` (default `0.0.0.0:18769`, optional `allowed_cidrs` such as `192.0.2.0/24` and `2001:db8::/64`) while keeping `/admin/*` and `/dashboard` loopback-only (`403 lan_admin_forbidden` on LAN).
 - **mDNS DNS-SD (`_locaility._tcp.local.`):** publishes `PTR`, `SRV`, `TXT` (`v=1`, `id`, `fp=sha256:<64-hex>`, `proto=lan-aead-v1`, `api=1`, `ver`, `role=coordinator`, `slots`), `A`, and `AAAA` records (for example target `coordinator.example.local`) across active non-virtual LAN interfaces (`gateway.lan.interfaces`), and sends a `TTL=0` goodbye packet on shutdown or drain. Inspect or toggle with `locaility coordinator status` and `locaility coordinator advertise on|off|status`.
 
+### Client coordinator discovery, selection, pinning, and failover
+
+Clients can discover and pin a remote LAN or cross-VLAN coordinator while keeping `127.0.0.1:18765` as the zero-network default:
+
+- **Discovery sources:** `_locaility._tcp.local.` mDNS, unicast DNS-SD SRV/TXT (`_locaility._tcp.<domain>`, generated via `locaility coordinator print-dns --domain example.com`), IT-managed JSON files or `https://` URLs (`locaility coordinator print-it-config --url lan://coordinator.example.local:18769`, `<= 5s` timeout, `<= 64 KiB` cap, redirects refused), or manual `lan://` / `https://` URLs.
+- **Trust & `0600` persistence (`<state_dir>/client_coordinator.json`):** discovered records are untrusted until pinned via `--fingerprint sha256:<64-hex>` (or IT `require_pinned: true`) or explicit user-confirmed TOFU; plaintext `http://` beyond loopback is refused without `--allow-plaintext`. DHCP/IP changes verify possession of the pinned Ed25519 key via a 16-byte CSPRNG challenge on `GET /lan/identity`, whereas a changed Ed25519 key blocks immediately with `coordinator_key_changed` until `locaility coordinator forget <ID>`.
+- **Precedence, nearest-healthy ordering, and `60s` sticky failover:** CLI `--coordinator` -> `LOCAILITY_GATEWAY_URL` -> saved selection (`local`, `manual`, or `auto`) -> `local`. In `auto` mode, trusted healthy candidates sort by `local` -> same `/24` or `/64` subnet -> lowest RTT -> lexicographic `id`. Pre-accept primary failures fail over strictly across trusted `fallback_order` entries with a `60s` sticky failback cooldown; HTTP `410` user cancellations and mid-stream drops never retry.
+- **Surfaces:** `locaility coordinator list|select|forget|print-dns|print-it-config`, `locaility install --coordinator <URL|ID> --coordinator-fingerprint sha256:<64-hex>`, `llm-ask --coordinator <URL|ID>`, loopback `GET/POST /admin/coordinators` (`/dashboard/nodes` `#card-coordinators`), read-only MCP `locaility_coordinator`, and transparent loopback `/v1/*` harness forwarding over `locaility-lan-v1`.
+
 ## 3. Transport security
 
 Layers stack on top of bearer auth:

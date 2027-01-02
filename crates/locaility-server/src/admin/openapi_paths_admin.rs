@@ -541,6 +541,22 @@ const ADMIN_OPS: &[AdminOpSpec] = &[
         has_body: true,
     },
     AdminOpSpec {
+        path: "/admin/coordinators",
+        method: "get",
+        tag: "Slots & Nodes",
+        summary: "Inspect coordinator LAN advertisement, discovered coordinators, and client selection",
+        description: "Returns local coordinator identity/advertising state, discovered LAN/DNS/IT coordinators with RTT and trust status, active client coordinator selection, and trusted fallback order.",
+        has_body: false,
+    },
+    AdminOpSpec {
+        path: "/admin/coordinators",
+        method: "post",
+        tag: "Slots & Nodes",
+        summary: "Select, pin, reorder fallbacks, forget, reconnect, or advertise coordinator",
+        description: "Executes coordinator discovery and client selection actions (`select`, `set_fallbacks`, `forget`, `reconnect`, `advertise`) with Ed25519 fingerprint pin verification.",
+        has_body: true,
+    },
+    AdminOpSpec {
         path: "/admin/webhooks",
         method: "get",
         tag: "Control Plane & Webhooks",

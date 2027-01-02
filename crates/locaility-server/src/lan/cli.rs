@@ -23,17 +23,29 @@ use crate::version::backup_config;
 const USAGE: &str = "usage: locaility coordinator <command> [options]
 
 Commands:
-  status [--json]                     show coordinator identity, LAN listener, and mDNS status
+  status [--json]                     show coordinator identity, LAN listener, mDNS, and client selection
   identity [--json]                   show or initialize coordinator Ed25519 identity and fingerprint
+  list [opts]                         discover coordinators via mDNS, DNS SRV/TXT, and IT config
+  select <local|auto|URL|ID|NAME>     select and pin a coordinator (with optional --fallback list)
+  forget [<ID|URL|NAME>|--all]        remove saved coordinator pin(s) and reset selection if active
   advertise <on|off|status> [opts]    enable, disable, or inspect _locaility._tcp.local. mDNS advertising
+  print-dns --domain DOMAIN [opts]    print copyable unicast DNS SRV/TXT records for IT administrators
+  print-it-config [opts]              print copyable IT coordinator JSON document
 
-Options for `advertise on`:
-  --host HOST               LAN listener bind address (default: 0.0.0.0)
+Options:
+  --domain DOMAIN           unicast DNS SRV domain (_locaility._tcp.<domain>)
+  --config-file PATH        IT-provided coordinator JSON file
+  --config-url HTTPS_URL    IT-provided coordinator HTTPS JSON URL (<= 64 KiB, 5s timeout)
+  --fingerprint SHA256      expected coordinator Ed25519 fingerprint (sha256:<64-hex>)
+  --fallback ID_OR_URL      trusted fallback coordinator in priority order (repeatable)
+  --allow-plaintext         explicit per-connection consent for plaintext http:// beyond loopback
+  --host HOST               LAN listener bind address or print-dns target host
   --port PORT               LAN listener TCP port (default: 18769)
   --name NAME               sanitized display name advertised in DNS-SD TXT (<= 63 chars)
   --advertise-host FQDN     explicit SRV host target (for example coordinator.example.local)
   --interface IFACE         restrict mDNS advertising to named LAN interface (repeatable)
   --enable-lan-listener     confirm opening the authenticated encrypted LAN listener
+  --require-pinned          require pre-pinned fingerprints in print-it-config (default)
   --yes                     non-interactive confirmation
   --json                    emit structured JSON output";
 
@@ -226,7 +238,8 @@ fn advertise_off(state_dir: &Path) -> Result<String, String> {
     Ok("disabled coordinator LAN advertising and closed LAN listener config".to_string())
 }
 
-fn build_status_json(state_dir: &Path) -> Result<Value, String> {
+pub(crate) fn build_status_json(state_dir: &Path) -> Result<Value, String> {
+    let store = crate::lan::client_store::ClientCoordinatorStore::load_or_default(state_dir);
     let cfg = load_config_json(state_dir);
     let identity = NodeIdentity::load_or_generate(state_dir, IdentityRole::Coordinator)?;
     let gw_host = cfg
@@ -278,6 +291,11 @@ fn build_status_json(state_dir: &Path) -> Result<Value, String> {
         "advertise_configured": advertise_cfg,
         "networked_nodes_enabled": net_enabled,
         "advertising_active": active_advertising,
+        "client_mode": store.mode.as_str(),
+        "selected_coordinator_id": store.selected_id,
+        "selected_coordinator_url": store.selected_url,
+        "fallback_order": store.fallback_order,
+        "trusted_count": store.trusted.len(),
     }))
 }
 
@@ -320,6 +338,15 @@ pub fn cmd_coordinator(argv: &[String], state_dir: &Path) -> i32 {
                         "mdns advertise:  active={} (service={})",
                         v["advertising_active"], SERVICE_COORDINATOR
                     );
+                    println!(
+                        "client mode:     {} (selected={}, trusted={})",
+                        v["client_mode"].as_str().unwrap_or("local"),
+                        v["selected_coordinator_url"]
+                            .as_str()
+                            .or_else(|| v["selected_coordinator_id"].as_str())
+                            .unwrap_or("local"),
+                        v["trusted_count"].as_u64().unwrap_or(0)
+                    );
                 }
                 0
             }
@@ -328,6 +355,11 @@ pub fn cmd_coordinator(argv: &[String], state_dir: &Path) -> i32 {
                 2
             }
         },
+        "list" => crate::lan::cli_client::cmd_list(&slice[1..], state_dir),
+        "select" => crate::lan::cli_client::cmd_select(&slice[1..], state_dir),
+        "forget" => crate::lan::cli_client::cmd_forget(&slice[1..], state_dir),
+        "print-dns" => crate::lan::cli_client::cmd_print_dns(&slice[1..], state_dir),
+        "print-it-config" => crate::lan::cli_client::cmd_print_it_config(&slice[1..], state_dir),
         "advertise" => cmd_advertise(&slice[1..], state_dir, as_json),
         other => {
             eprintln!("locaility coordinator: unknown subcommand '{other}'\n{USAGE}");
@@ -544,6 +576,100 @@ pub fn maybe_configure_install_advertising(
         }
         lan["enabled"] = json!(true);
         lan["advertise"] = json!(true);
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_advertise_toggle_from_admin(
+    state_dir: &Path,
+    want_on: bool,
+    enable_lan_listener: bool,
+    port: Option<u16>,
+    display_name: Option<String>,
+    advertise_host: Option<String>,
+) -> Result<(), (bool, String)> {
+    if !want_on {
+        return advertise_off(state_dir).map(|_| ()).map_err(|e| (false, e));
+    }
+    let cfg = load_config_json(state_dir);
+    let gw_host = cfg
+        .pointer("/gateway/host")
+        .and_then(Value::as_str)
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let lan_already = cfg
+        .pointer("/gateway/lan/enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let confirmed = enable_lan_listener || lan_already || !is_loopback_host(&gw_host);
+    let overrides = AdvertiseOverrides {
+        host: None,
+        port,
+        display_name,
+        advertise_host,
+        interfaces: Vec::new(),
+    };
+    let out = advertise_on_with_overrides(&gw_host, confirmed, state_dir, &overrides);
+    if out.applied {
+        Ok(())
+    } else {
+        Err((out.needs_confirmation, out.message))
+    }
+}
+
+pub fn maybe_configure_install_coordinator(
+    state_dir: &Path,
+    coordinator_arg: Option<&str>,
+    fingerprint_arg: Option<&str>,
+    interactive: bool,
+    is_update: bool,
+    dry_run: bool,
+) -> Result<(), String> {
+    if let Some(target) = coordinator_arg.map(str::trim).filter(|s| !s.is_empty()) {
+        if !target.eq_ignore_ascii_case("local")
+            && !target.eq_ignore_ascii_case("auto")
+            && !interactive
+            && fingerprint_arg
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            && (!crate::lan::resolver::is_loopback_url(target)
+                || target.to_ascii_lowercase().starts_with("lan://"))
+        {
+            return Err(
+                "non-interactive remote --coordinator requires --coordinator-fingerprint sha256:<64-hex> (never trusts a new remote coordinator silently)"
+                    .to_string(),
+            );
+        }
+        if dry_run {
+            println!("== Coordinator selection: {target} (dry run)");
+            return Ok(());
+        }
+        let mut args = vec![target.to_string()];
+        if let Some(fp) = fingerprint_arg.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--fingerprint".to_string());
+            args.push(fp.to_string());
+        }
+        if interactive {
+            args.push("--yes".to_string());
+        }
+        if crate::lan::cli_client::cmd_select(&args, state_dir) != 0 {
+            return Err(format!("failed to select coordinator '{target}'"));
+        }
+        return Ok(());
+    }
+    if interactive && !is_update && !dry_run {
+        let ans = crate::cli_install::prompt_line(
+            "Coordinator target (local, auto, or coordinator URL/ID)",
+            "local",
+        );
+        let t = ans.trim();
+        if !t.is_empty()
+            && !t.eq_ignore_ascii_case("local")
+            && crate::lan::cli_client::cmd_select(&[t.to_string()], state_dir) != 0
+        {
+            return Err(format!("failed to configure coordinator '{t}'"));
+        }
     }
     Ok(())
 }

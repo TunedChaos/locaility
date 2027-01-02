@@ -39,8 +39,12 @@ const USAGE: &str = "llm-ask: send a prompt to the LOCAL model server and print 
 pub mod dag;
 #[path = "cli_ask_parse.rs"]
 mod parse;
+#[path = "cli_ask_single.rs"]
+mod single;
 #[path = "cli_ask_http.rs"]
 pub(crate) mod stream_http;
+
+pub use single::{ask_single, SingleAskParams};
 
 #[cfg(test)]
 pub(crate) use parse::parse_ask_args;
@@ -108,8 +112,24 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         }
     };
     let rt = NativeRuntime::new(cfg.clone(), default_state_dir.clone());
-    let gw = cli_use::gateway_is_up(&cfg).await;
-    if !gw && opts.notify_url.is_some() {
+    if opts.coordinator.is_none() {
+        let _ =
+            crate::lan::ask_bridge::maybe_offer_interactive_picker(&default_state_dir, &cfg).await;
+    }
+    let remote_active = match crate::lan::ask_bridge::is_remote_coordinator_active(
+        &default_state_dir,
+        &cfg,
+        opts.coordinator.as_deref(),
+        opts.coordinator_fingerprint.as_deref(),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("llm-ask: {e}");
+            return 2;
+        }
+    };
+    let gw = !remote_active && cli_use::gateway_is_up(&cfg).await;
+    if !gw && !remote_active && opts.notify_url.is_some() {
         eprintln!("llm-ask: --notify-url ignored: gateway is not up");
     }
 
@@ -299,25 +319,29 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                     break 'run 2;
                 }
             };
-            let (resolved_model, gw_model) = match resolve_step_model_pair(
-                &cfg,
-                &rt,
-                gw,
-                &st.model,
-                opts.task.as_deref(),
-                opts.tier,
-                opts.allow_swap,
-            )
-            .await
-            {
-                Ok(pair) => pair,
-                Err(e) => {
-                    eprintln!("llm-ask: {e}");
-                    break 'run 3;
+            let (resolved_model, gw_model) = if remote_active {
+                (st.model.clone(), st.model.clone())
+            } else {
+                match resolve_step_model_pair(
+                    &cfg,
+                    &rt,
+                    gw,
+                    &st.model,
+                    opts.task.as_deref(),
+                    opts.tier,
+                    opts.allow_swap,
+                )
+                .await
+                {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        eprintln!("llm-ask: {e}");
+                        break 'run 3;
+                    }
                 }
             };
             last_model = resolved_model.clone();
-            let (endpoint, api_model) = if gw {
+            let (endpoint, api_model) = if gw || remote_active {
                 (cli_use::gateway_url(&cfg), gw_model)
             } else {
                 let slot = cfg
@@ -407,19 +431,33 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
                 }
             }
             let t0 = Instant::now();
-            let url = format!("{endpoint}/v1/chat/completions");
-            let (status, res, resp_hdrs) =
-                match stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await {
-                    Ok(triple) => triple,
-                    Err(e) => {
-                        eprintln!("llm-ask: server not reachable: {e}");
-                        eprintln!(
-                            "llm-ask: {}",
-                            crate::setup::enforce::cloud_fallback_hint(&default_state_dir)
-                        );
-                        break 'run 4;
-                    }
-                };
+            let ask_outcome = if let Some(rem) = crate::lan::ask_bridge::maybe_post_remote_chat(
+                &default_state_dir,
+                &cfg,
+                opts.coordinator.as_deref(),
+                opts.coordinator_fingerprint.as_deref(),
+                &hdrs,
+                &body,
+                TIMEOUT_S,
+            )
+            .await
+            {
+                rem
+            } else {
+                let url = format!("{endpoint}/v1/chat/completions");
+                stream_http::post_chat_stream_or_json(&url, &hdrs, &body, TIMEOUT_S).await
+            };
+            let (status, res, resp_hdrs) = match ask_outcome {
+                Ok(triple) => triple,
+                Err(e) => {
+                    eprintln!("llm-ask: server not reachable: {e}");
+                    eprintln!(
+                        "llm-ask: {}",
+                        crate::setup::enforce::cloud_fallback_hint(&default_state_dir)
+                    );
+                    break 'run 4;
+                }
+            };
             if let Some(reason) = http_client::cancelled_prompt_reason(status, &resp_hdrs, &res) {
                 was_cancelled = true;
                 eprintln!(
@@ -552,10 +590,6 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
     }
     code
 }
-
-#[path = "cli_ask_single.rs"]
-mod single;
-pub use single::{ask_single, SingleAskParams};
 
 #[cfg(test)]
 #[path = "cli_ask_tests.rs"]

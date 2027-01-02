@@ -38,6 +38,8 @@ pub(super) struct InstallCliOpts {
     pub(super) offline: bool,
     pub(super) advertise_coordinator: bool,
     pub(super) enable_lan_listener: bool,
+    pub(super) coordinator_arg: Option<String>,
+    pub(super) coordinator_fp_arg: Option<String>,
     pub(super) self_update: bool,
     pub(super) self_version: Option<String>,
 }
@@ -75,6 +77,8 @@ pub(super) fn parse_install_cli_args(
         offline: false,
         advertise_coordinator: false,
         enable_lan_listener: false,
+        coordinator_arg: None,
+        coordinator_fp_arg: None,
         self_update: false,
         self_version: None,
     };
@@ -256,6 +260,20 @@ pub(super) fn parse_install_cli_args(
             "--offline" => o.offline = true,
             "--advertise-coordinator" => o.advertise_coordinator = true,
             "--enable-lan-listener" => o.enable_lan_listener = true,
+            "--coordinator" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => o.coordinator_arg = Some(v),
+                Err(e) => {
+                    eprintln!("locaility: {e}");
+                    return Err(2);
+                }
+            },
+            "--coordinator-fingerprint" => match take_opt_val(argv, &mut i, inline, k) {
+                Ok(v) => o.coordinator_fp_arg = Some(v),
+                Err(e) => {
+                    eprintln!("locaility: {e}");
+                    return Err(2);
+                }
+            },
             "--self" => {
                 if !is_update {
                     eprintln!("locaility: --self is only valid with `locaility update`");

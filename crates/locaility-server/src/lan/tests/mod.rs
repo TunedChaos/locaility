@@ -14,6 +14,8 @@ use crate::lan::net_ifaces::LanInterface;
 
 mod dns_mdns;
 mod identity;
+mod m2_discovery_selection;
+mod m2_failover_surfaces;
 mod transport_cli;
 
 pub(super) fn unique_temp_dir(tag: &str) -> PathBuf {

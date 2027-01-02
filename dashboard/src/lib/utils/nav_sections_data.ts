@@ -130,6 +130,13 @@ export const NODES_SECTIONS: readonly SectionEntry[] = [
 		keywords: ['sharded', 'sharding', 'layers', 'rpc', 'tensor-split', 'mode-b']
 	},
 	{
+		id: 'coordinators',
+		label: 'Coordinator Discovery & Client Selection',
+		shortLabel: 'Coordinators',
+		route: '/nodes',
+		keywords: ['coordinator', 'mdns', 'dns', 'srv', 'pin', 'fingerprint', 'failover', 'lan']
+	},
+	{
 		id: 'slots',
 		label: 'Configured Slots',
 		shortLabel: 'Slots',

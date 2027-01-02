@@ -45,6 +45,7 @@ pub const HOT_RELOAD_PREFIXES: &[&str] = &[
     "gateway.router",
     "gateway.load_balancing",
     "gateway.loop_guard",
+    "gateway.lan",
     "gateway.allowed_hosts",
     "gateway.webhook_allowed_hosts",
 ];

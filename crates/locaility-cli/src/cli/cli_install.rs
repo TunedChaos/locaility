@@ -83,6 +83,8 @@ pub(crate) fn cmd_install_with_info(
         offline,
         advertise_coordinator,
         enable_lan_listener,
+        coordinator_arg,
+        coordinator_fp_arg,
         self_update,
         self_version,
     } = match args::parse_install_cli_args(argv, is_update) {
@@ -401,6 +403,8 @@ pub(crate) fn cmd_install_with_info(
         machine_role,
         advertise_coordinator,
         enable_lan_listener,
+        coordinator_arg.as_deref(),
+        coordinator_fp_arg.as_deref(),
         yes,
         is_update,
         dry_run,

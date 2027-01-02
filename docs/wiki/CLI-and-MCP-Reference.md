@@ -55,7 +55,7 @@ locaility harness            # 44-harness catalog, auto-pool router, companion 3
 locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui
-locaility coordinator        # coordinator Ed25519 identity and opt-in _locaility._tcp.local. LAN mDNS advertisement (status|identity|advertise)
+locaility coordinator        # coordinator identity, LAN mDNS advertisement, DNS/IT discovery, and client selection (status|identity|advertise|list|select|forget|print-dns|print-it-config)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review
@@ -97,6 +97,7 @@ llm-use gateway stop             # gateway only
 
 ```sh
 llm-ask my-model "Summarize this file" -f notes.md   # answer only, no preamble
+llm-ask --coordinator <URL|ID|auto|local> [--coordinator-fingerprint sha256:<64-hex>] my-model "Summarize this"
 llm-ask auto --task TASK [--optimize accuracy|speed|cost|balanced|eco] [--urgency interactive|normal|background] [--node NODE] [--slot SLOT] [--strict-pin] [--plan --allow-chain] "draft the changelog"
 llm-ask batch --subtask "code=coding:Implement parser" --subtask "docs=triage:Check README"   # concurrent multi-node fan-out
 llm-ask chain ...                # sequential chained passes or concurrent topological DAG (id + depends_on)
@@ -130,7 +131,7 @@ llm-find run-pending   # run the queue
 
 Registration is followed by a gateway config reload, so new models are usable at once. Ranking and quiet-hour rules: [[Model Finder and Benchmarks|Model-Finder-and-Benchmarks]] and [docs/model-finder.md](https://github.com/TunedChaos/locaility/blob/main/docs/model-finder.md).
 
-## The 23 MCP tools
+## The 24 MCP tools
 
 `locaility-gateway mcp` (also reachable as `locaility-mcp`, with optional `--read-only`) exposes:
 
@@ -157,6 +158,7 @@ Registration is followed by a gateway config reload, so new models are usable at
 | `locaility_service` | Background `locaility-gateway` and `locaility-node` user/system service units and `loginctl` linger inspection (`apply` dry-run default). |
 | `locaility_harness` | Local coding harness catalog, hardware/third-party recommendations, companion 3D/DCC/CAD/game MCP tool bridges (`bridge_list`, `bridge_detect`, `bridge_wire`, `bridge_install`, `bridge_remove`, `bridge_dismiss`), dismissal memory (`dismiss_recommendation`), write-only `secret_ref` names, and interactive PTY installation (`install_start` gated by `PreToolUse` approval, `install_status`, `install_input` with blind `secret_ref`, `install_cancel`). |
 | `locaility_node` | Secret-free distributed worker node CRUD, OpenSSH BatchMode provisioning, zero-downtime token rotation, and busy-safe updates (`apply` dry-run default). |
+| `locaility_coordinator` | Read-only client coordinator status and discovered LAN/DNS/IT coordinator inventory (`action`: `status` or `list`; mutating trust actions fail closed). |
 | `locaility_rules` | Agent platform rules, 5-platform native lifecycle hooks (`hooks_audit`), 7-platform MCP client visibility (`--acp`), and local harness selection/sync (`apply` dry-run default). |
 | `locaility_telemetry` | Energy status/history, crash/OOM monitor forensics, git `review_packet`, `bench_history`, and empirical bandit `scorecards`. |
 
@@ -180,6 +182,7 @@ Agents point at one base URL (bound to `127.0.0.1` by default). Errors use the O
 | `GET /admin/slots`, `/admin/nodes`, `/admin/queue`, `/admin/live`, `/admin/history` | State views (`GET /admin/live` includes `upcoming` queued prompts and crash-recovered `interrupted` prompts). |
 | `GET /admin/resources`, `/admin/monitor`, `GET/POST /admin/energy`, `GET /admin/energy/sample` | Host reserve headroom and app-guard status, crash/OOM forensics samples and events, fleet + per-node power/UPS/surplus telemetry, user `$/kWh` tariff persistence, and `1 Hz` live benchmark power samples. |
 | `POST /admin/nodes/discover`, `/admin/nodes/events` | Trigger node discovery (`static`/`file`/`env`) and ingest HMAC-signed worker lifecycle events. |
+| `GET /admin/coordinators`, `POST /admin/coordinators` | Inspect or update coordinator LAN advertising, discovered mDNS / unicast DNS SRV / IT JSON coordinator candidates, `0600` `client_coordinator.json` selection, TOFU and changed-key safety gates, editable trusted fallback order, forget, and reconnect. |
 | `POST /admin/live/{target}/cancel` | Abort an actively generating request by `request_id` or `slot` name/UUID (`prompt_cancelled_by_user`, `do_not_resubmit: true`, `task.cancelled`, zero scorecard penalty; `409 request_superseded` if `expected_request_id` moved on). |
 | `POST /admin/queue/{request_id}/cancel`, `POST /admin/queue/{request_id}/dismiss`, `POST /admin/queue/dismiss`, `POST /admin/queue/{request_id}/retry`, `POST /admin/queue/retry` | Cancel a queued prompt (`410` to client, `409` if already running), dismiss one or batch non-retrying crash-recovered interrupted entries (`409` while retrying), or force-retry single/batch incomplete crash-recovered prompts asynchronously. |
 | `POST /admin/plan`, `POST /admin/plan/{task_id}/release` | Fleet-scale per-subtask GPU/CPU and `1..N` multi-node water-filling placement enforcing per-subtask tier floors, `<task_id>:<subtask_id>` hold pre-binding (`apply: true`), and temporary TTL leases. |

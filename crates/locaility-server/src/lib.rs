@@ -140,6 +140,10 @@ pub fn router(state: state::AppState) -> Router {
         .route("/admin/nodes", get(admin::nodes))
         .route("/admin/nodes/discover", post(admin::nodes_discover))
         .route(
+            "/admin/coordinators",
+            get(lan::admin_api::get_coordinators).post(lan::admin_api::post_coordinators),
+        )
+        .route(
             "/admin/nodes/{name}/control/backups/restore",
             post(control::remote_node_api::restore_backup),
         )
