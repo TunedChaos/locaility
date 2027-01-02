@@ -75,8 +75,37 @@ pub struct CapacityBlock {
 #[derive(Default)]
 struct NodeCapsInner {
     nodes: BTreeMap<String, NodeCapability>,
-    blocks: BTreeMap<String, CapacityBlock>,
+    blocks: BTreeMap<(String, String), CapacityBlock>,
     last_drift_sig: BTreeMap<String, String>,
+}
+
+fn block_domain(device: &str) -> String {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "" | "ram" | "all" => "all".to_string(),
+        "vram" | "gpu" | "cuda" | "rocm" | "vulkan" | "metal" => "gpu".to_string(),
+        "cpu" => "cpu".to_string(),
+        "nvme" | "disk" | "storage" => "nvme".to_string(),
+        "hybrid" => "hybrid".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn domain_applies_to_slot(domain: &str, slot_device: &str) -> bool {
+    let slot_norm = slot_device.trim().to_ascii_lowercase();
+    match domain {
+        "all" => true,
+        "gpu" => matches!(slot_norm.as_str(), "" | "gpu" | "hybrid"),
+        "cpu" => matches!(slot_norm.as_str(), "cpu" | "hybrid"),
+        "nvme" => matches!(slot_norm.as_str(), "nvme" | "disk"),
+        "hybrid" => slot_norm == "hybrid",
+        other => slot_norm == other,
+    }
+}
+
+fn block_matches_need(block: &CapacityBlock, need_gib: f64) -> bool {
+    (block.failed_need_gib > 0.0 && need_gib >= block.failed_need_gib - 1e-9)
+        || (block.max_fit_gib > 0.0 && need_gib > block.max_fit_gib + 1e-9)
+        || (block.failed_need_gib <= 0.0 && block.max_fit_gib <= 0.0)
 }
 
 /// Per-node live capability store: latest verified/unverified snapshots,
@@ -115,7 +144,7 @@ impl NodeCapabilities {
         let mut inner = self.inner.lock().expect("hardware caps lock poisoned");
         inner.nodes.insert(node.to_string(), cap.clone());
         if cap.verified {
-            inner.blocks.remove(node);
+            inner.blocks.retain(|(n, _), _| n != node);
         }
     }
 
@@ -143,7 +172,7 @@ impl NodeCapabilities {
             .retain(|name, _| name == "local" || keep.iter().any(|k| k == name));
         inner
             .blocks
-            .retain(|name, _| name == "local" || keep.iter().any(|k| k == name));
+            .retain(|(name, _), _| name == "local" || keep.iter().any(|k| k == name));
         inner
             .last_drift_sig
             .retain(|name, _| name == "local" || keep.iter().any(|k| k == name));
@@ -152,13 +181,18 @@ impl NodeCapabilities {
     /// Record a fail-fast capacity error so later dispatches above the fit
     /// limit are rejected without a queue round trip.
     pub fn record_capacity_failure(&self, node: &str, err: &HardwareCapacityError) {
-        let max_fit = (err.live_total_gib - err.reserve_gib).max(0.0);
+        let max_fit = if err.need_gib <= 0.0 {
+            0.0
+        } else {
+            (err.live_total_gib - err.reserve_gib).max(0.0)
+        };
+        let domain = block_domain(&err.device);
         let mut inner = self.inner.lock().expect("hardware caps lock poisoned");
         inner.blocks.insert(
-            node.to_string(),
+            (node.to_string(), domain),
             CapacityBlock {
                 max_fit_gib: max_fit,
-                failed_need_gib: err.need_gib,
+                failed_need_gib: err.need_gib.max(0.0),
                 device: err.device.clone(),
                 reason: err.message.clone(),
             },
@@ -169,18 +203,11 @@ impl NodeCapabilities {
     /// node based on a recorded capacity failure?
     pub fn is_blocked_for(&self, node: &str, slot_device: &str, need_gib: f64) -> bool {
         let inner = self.inner.lock().expect("hardware caps lock poisoned");
-        let Some(block) = inner.blocks.get(node) else {
-            return false;
-        };
-        let device_applies = block.device.is_empty()
-            || block.device.eq_ignore_ascii_case("ram")
-            || !slot_device.eq_ignore_ascii_case("cpu");
-        if !device_applies {
-            return false;
-        }
-        (block.failed_need_gib > 0.0 && need_gib >= block.failed_need_gib - 1e-9)
-            || (block.max_fit_gib > 0.0 && need_gib > block.max_fit_gib + 1e-9)
-            || (block.failed_need_gib == 0.0 && block.max_fit_gib == 0.0)
+        inner.blocks.iter().any(|((n, dom), block)| {
+            n == node
+                && domain_applies_to_slot(dom, slot_device)
+                && block_matches_need(block, need_gib)
+        })
     }
 
     /// True when any capacity failure is recorded for this node, regardless
@@ -191,7 +218,8 @@ impl NodeCapabilities {
             .lock()
             .expect("hardware caps lock poisoned")
             .blocks
-            .contains_key(node)
+            .keys()
+            .any(|(n, _)| n == node)
     }
 
     /// Return a typed `HardwareCapacityError` when `node` is currently blocked
@@ -203,19 +231,11 @@ impl NodeCapabilities {
         need_gib: f64,
     ) -> Option<HardwareCapacityError> {
         let inner = self.inner.lock().expect("hardware caps lock poisoned");
-        let block = inner.blocks.get(node)?;
-        let device_applies = block.device.is_empty()
-            || block.device.eq_ignore_ascii_case("ram")
-            || !slot_device.eq_ignore_ascii_case("cpu");
-        if !device_applies {
-            return None;
-        }
-        let blocked = (block.failed_need_gib > 0.0 && need_gib >= block.failed_need_gib - 1e-9)
-            || (block.max_fit_gib > 0.0 && need_gib > block.max_fit_gib + 1e-9)
-            || (block.failed_need_gib == 0.0 && block.max_fit_gib == 0.0);
-        if !blocked {
-            return None;
-        }
+        let (_, block) = inner.blocks.iter().find(|((n, dom), block)| {
+            n == node
+                && domain_applies_to_slot(dom, slot_device)
+                && block_matches_need(block, need_gib)
+        })?;
         Some(HardwareCapacityError {
             need_gib,
             live_total_gib: block.max_fit_gib,
@@ -328,7 +348,7 @@ impl NodeCapabilities {
             "gpu_count": cap.info.gpu_count,
             "gpus": cap.info.gpus,
             "probed_at_ms": cap.probed_at_ms,
-            "capacity_blocked": inner.blocks.contains_key(node),
+            "capacity_blocked": inner.blocks.keys().any(|(n, _)| n == node),
             "drift": drift,
         }))
     }
