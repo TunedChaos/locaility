@@ -12,6 +12,8 @@ pub mod split;
 pub mod view;
 
 #[cfg(test)]
+mod control_ui_tests;
+#[cfg(test)]
 mod e2e_tests;
 #[cfg(test)]
 mod m3_drop_tests;

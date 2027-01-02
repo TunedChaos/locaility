@@ -17,7 +17,7 @@
 	let wizardOpen = $state(false);
 	let editTarget = $state<WorkerNodeEntry | null>(null);
 	let activeOp = $state<{
-		action: 'rotate_token' | 'update' | 'remove' | 'update_all';
+		action: 'rotate_token' | 'update' | 'remove' | 'update_all' | 'authorize_sharding';
 		node: string;
 	} | null>(null);
 	let purgeRemote = $state(false);
@@ -204,10 +204,12 @@
 
 		{#if activeOp}
 			<div class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/45 bg-warning/10 p-3">
-				<span class="font-semibold text-base-content">
+				<span class="font-semibold text-base-content [overflow-wrap:anywhere]">
 					{activeOp.action === 'update_all'
 						? 'Update all configured worker nodes via BatchMode SSH'
-						: `${activeOp.action} on ${activeOp.node}`}
+						: activeOp.action === 'authorize_sharding'
+							? `Authorize coordinator UUID for Mode B sharding on ${activeOp.node} via BatchMode SSH`
+							: `${activeOp.action} on ${activeOp.node}`}
 				</span>
 				{#if activeOpLocks.length > 0}
 					<LockBadge locks={activeOpLocks} compact={true} />
@@ -329,6 +331,16 @@
 											<button type="button" disabled={nodeBusy} class="btn btn-outline btn-xs" onclick={() => toggleDrain(row.w, false, false)}>Drain</button>
 										{/if}
 										<button type="button" disabled={nodeBusy} class="btn btn-ghost btn-xs" onclick={() => { editTarget = row.w; wizardOpen = true; }}>Edit</button>
+										<button
+											type="button"
+											data-testid="authorize-sharding-{row.w.name}"
+											disabled={nodeBusy}
+											class="btn btn-ghost btn-xs"
+											onclick={() =>
+												(activeOp = { action: 'authorize_sharding', node: row.w.name })}
+										>
+											Authorize Sharding
+										</button>
 										<button type="button" disabled={nodeBusy} class="btn btn-ghost btn-xs" onclick={() => (activeOp = { action: 'rotate_token', node: row.w.name })}>Rotate Token</button>
 										<button type="button" disabled={nodeBusy} class="btn btn-ghost btn-xs" onclick={() => { fromSource = false; activeOp = { action: 'update', node: row.w.name }; }}>Update Node</button>
 										<button type="button" disabled={nodeBusy} class="btn btn-ghost btn-xs text-error" onclick={() => { purgeRemote = false; activeOp = { action: 'remove', node: row.w.name }; }}>Remove</button>

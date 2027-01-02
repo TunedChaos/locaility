@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { apiPost } from '$lib/api/client';
 	import FieldTierBadge from '$lib/components/control/FieldTierBadge.svelte';
+	import CoordinatorSlotsShardingCard from '$lib/components/control/CoordinatorSlotsShardingCard.svelte';
 	import StorageEnginesControlPanel from '$lib/components/control/StorageEnginesControlPanel.svelte';
 	import WorkerSlotsHardwareCard from '$lib/components/control/WorkerSlotsHardwareCard.svelte';
 	import ModelPrunePanel, {
@@ -141,6 +142,8 @@
 <div class="flex min-w-0 flex-col gap-4 text-xs">
 	{#if controlStore.isRemoteTarget}
 		<WorkerSlotsHardwareCard />
+	{:else}
+		<CoordinatorSlotsShardingCard />
 	{/if}
 	<CollapsibleCard
 		id="ctrl-models-runtime"

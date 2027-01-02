@@ -260,8 +260,20 @@ fn execute_node_mutation_sync(
             };
             update_nodes_exec(state_dir, target, from_source, true, false).map(|_| ())
         }
+        "authorize_sharding" => {
+            if node_trimmed.is_empty() {
+                return Err("node authorize_sharding requires a non-empty node name".to_string());
+            }
+            crate::node::cli::sharding_ssh::authorize_coordinator_sharding_exec(
+                state_dir,
+                node_trimmed,
+                true,
+                false,
+            )
+            .map(|_| ())
+        }
         other => Err(format!(
-            "unsupported staged node operation '{other}' (expected edit, remove, rotate_token, or update)"
+            "unsupported staged node operation '{other}' (expected edit, remove, rotate_token, update, or authorize_sharding)"
         )),
     }
 }

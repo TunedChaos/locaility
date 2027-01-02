@@ -391,6 +391,23 @@ export const CONTROL_TAB_SECTIONS: Record<ControlTabId, readonly SectionEntry[]>
 	],
 	models: [
 		{
+			id: 'ctrl-models-slots-sharding',
+			label: 'Coordinator Slots & Cross-Node Sharding (Mode B)',
+			shortLabel: 'Slots & Sharding',
+			route: '/control',
+			controlTab: 'models',
+			keywords: [
+				'slots',
+				'sharding',
+				'shard_nodes',
+				'cluster-sharded',
+				'mode-b',
+				'rpc',
+				'tensor-split',
+				'allow_cpu_shards'
+			]
+		},
+		{
 			id: 'ctrl-models-runtime',
 			label: 'Local Runtime & Process Defaults',
 			shortLabel: 'Runtime',
