@@ -306,4 +306,11 @@ test('Nodes, Upcoming, Queue, Overview, and Energy cards use container-responsiv
 	assert.match(pairingCard, /\[overflow-wrap:anywhere\]/);
 	assert.match(pairingCard, /\/admin\/nodes\/pairing/);
 	assert.match(pairingCard, /name_conflict/);
+	assert.match(pairingCard, /previously_revoked/);
+	assert.match(pairingCard, /revoked-workers-section/);
+	assert.match(pairingCard, /pairing-audit-section/);
+
+	const nodeCard = readSrc('lib/components/nodes/NodeCard.svelte');
+	assert.match(nodeCard, /\/admin\/nodes\/pairing\/\$\{encodeURIComponent\(worker\.name\)\}\/revoke/);
+	assert.match(nodeCard, /revoke-paired-node-/);
 });

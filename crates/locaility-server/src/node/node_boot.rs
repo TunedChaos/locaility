@@ -185,6 +185,7 @@ pub async fn run(argv: Vec<String>, default_state_dir: PathBuf) -> i32 {
         allow_downloads,
         allow_remote_host_priv,
         restart_required: Arc::new(AtomicBool::new(false)),
+        revoked: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),

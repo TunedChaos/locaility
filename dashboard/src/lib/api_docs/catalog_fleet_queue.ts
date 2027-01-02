@@ -186,8 +186,8 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 			{
 				status: 200,
 				label: 'OK',
-				description: 'Pending join requests and approved paired worker summaries.',
-				example: { pending: [], paired_nodes: [] }
+				description: 'Pending join requests, approved paired workers, revoked tombstones, and recent audit entries.',
+				example: { pending: [], paired_nodes: [], revoked_nodes: [], audit: [] }
 			}
 		]
 	},
@@ -250,6 +250,51 @@ export const FLEET_AND_QUEUE_ENDPOINTS: readonly ApiEndpointDef[] = [
 				label: 'OK',
 				description: 'Rejected request confirmation.',
 				example: { rejected: true, request_id: 'pair_0123456789abcdef' }
+			}
+		]
+	},
+	{
+		id: 'post-admin-nodes-pairing-id-revoke',
+		group: 'slots_nodes',
+		method: 'POST',
+		path: '/admin/nodes/pairing/{id}/revoke',
+		auth: 'admin_bearer',
+		summary: 'Revoke paired worker {id} and record a persistent tombstone',
+		description:
+			'Immediately removes paired worker `{id}` from routable `Config.nodes`, invalidates its `0600` credentials, tears down active Mode B RPC/distributed sessions, applies `in_flight` (`cancel` default or `drain`), sends a best-effort signed `/pair/revoke` notice, and records a `0600` `revoked.json` tombstone plus `node.revoked` audit entry.',
+		params: [
+			{
+				name: 'id',
+				in: 'path',
+				type: 'string',
+				required: true,
+				sampleVal: 'worker-a',
+				description: 'Paired worker node name, worker_id, or Ed25519 fingerprint.'
+			}
+		],
+		bodyFields: [
+			{
+				name: 'in_flight',
+				type: 'string',
+				description: 'Active request policy: `cancel` (default, immediate abort) or `drain` (finish active requests with zero new placement).'
+			},
+			{ name: 'reason', type: 'string', description: 'Optional human-readable revocation reason recorded in `audit.jsonl`.' }
+		],
+		sampleBody: { in_flight: 'cancel', reason: 'decommissioned' },
+		responses: [
+			{
+				status: 200,
+				label: 'OK',
+				description: 'Revocation summary including cancelled request count and worker notification status.',
+				example: {
+					revoked: true,
+					node: {
+						name: 'worker-a',
+						in_flight_policy: 'cancel',
+						cancelled_requests: 0,
+						notified_worker: true
+					}
+				}
 			}
 		]
 	},

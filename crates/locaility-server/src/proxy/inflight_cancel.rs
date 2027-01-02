@@ -176,6 +176,30 @@ impl InFlightRegistry {
         self.lock().remove(request_id);
     }
 
+    /// Cancel every actively generating request dispatched onto `node_name`
+    /// (issue #168 M4: default `cancel` policy when a paired worker is revoked).
+    pub fn cancel_all_for_node(&self, node_name: &str, reason: &str) -> usize {
+        let trimmed = node_name.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let clean_reason = sanitize_reason(reason);
+        let matches: Vec<InFlightEntry> = {
+            let map = self.lock();
+            map.values()
+                .filter(|e| e.node_name == trimmed)
+                .cloned()
+                .collect()
+        };
+        let mut count = 0usize;
+        for entry in matches {
+            if entry.signal.trigger(&clean_reason) {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Cancel an active request matched by `request_id`, `slot_name`, or `slot_uuid`.
     pub fn cancel_target(
         &self,

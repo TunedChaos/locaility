@@ -18,6 +18,7 @@ mod m2_discovery_selection;
 mod m2_failover_surfaces;
 mod m3_approval_surfaces;
 mod m3_pairing_protocol;
+mod m4_revocation_hardening;
 mod transport_cli;
 
 pub(super) fn unique_temp_dir(tag: &str) -> PathBuf {

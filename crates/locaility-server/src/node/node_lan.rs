@@ -6,12 +6,12 @@
 
 use std::net::SocketAddr;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::{HeaderValue, CONNECTION, UPGRADE};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -28,6 +28,36 @@ pub fn worker_lan_routes() -> Router<NodeState> {
     Router::new()
         .route("/lan/identity", get(get_worker_lan_identity))
         .route("/lan/connect", get(get_worker_lan_connect))
+        .route("/pair/revoke", post(post_worker_pair_revoke))
+}
+
+async fn post_worker_pair_revoke(
+    State(state): State<NodeState>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(resp) = crate::node::unauthorized(&state, &headers, "/pair/revoke") {
+        return resp;
+    }
+    if let Some(resp) =
+        crate::node::signature_guard(&state, "POST", &uri, &headers, &body, "/pair/revoke").await
+    {
+        return resp;
+    }
+    if !body.is_empty() && crate::safe_json::parse_bounded_json_object(&body, 16 * 1024).is_err() {
+        return json_reply(
+            StatusCode::BAD_REQUEST,
+            json!({"error": {"code": "invalid_request", "message": "malformed revoke payload"}}),
+        );
+    }
+    let _ = crate::lan::pairing::revocation::worker_leave_local(&state.state_dir);
+    state
+        .revoked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.rpc.stop_all().await;
+    state.distributed.stop_all().await;
+    json_reply(StatusCode::OK, json!({"revoked": true}))
 }
 
 async fn get_worker_lan_identity(State(state): State<NodeState>, headers: HeaderMap) -> Response {

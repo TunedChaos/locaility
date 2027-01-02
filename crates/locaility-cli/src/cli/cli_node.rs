@@ -38,6 +38,8 @@ Subcommands:
   pending [--json]                              list pending worker join requests
   approve <ID|NAME> [--code DDD-DDD] [--as N]   verify SAS/fingerprint and approve worker
   reject <ID|NAME> [--reason TEXT] [--json]     reject a pending worker join request
+  revoke <NAME|ID> [--in-flight cancel|drain]   revoke a paired worker and record a tombstone
+  leave [--yes] [--json]                        drop local paired worker credentials
   service <install|remove|restart|status> [...] manage the local locaility-node service";
 
 fn print_out(val: &Value, as_json: bool, summary: impl FnOnce(&Value)) {
@@ -72,6 +74,8 @@ pub fn cmd_node(argv: &[String], state_dir: &Path) -> i32 {
         "pending" => crate::cli_node_pairing::cmd_pending(&argv[1..], state_dir),
         "approve" => crate::cli_node_pairing::cmd_approve(&argv[1..], state_dir),
         "reject" => crate::cli_node_pairing::cmd_reject(&argv[1..], state_dir),
+        "revoke" => crate::cli_node_pairing::cmd_revoke(&argv[1..], state_dir),
+        "leave" => crate::cli_node_pairing::cmd_leave(&argv[1..], state_dir),
         "service" => cmd_node_service(&argv[1..], state_dir),
         other => {
             eprintln!("locaility node: unknown subcommand '{other}'\n{NODE_USAGE}");

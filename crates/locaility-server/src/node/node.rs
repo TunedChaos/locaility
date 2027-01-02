@@ -240,6 +240,8 @@ pub struct NodeState {
     pub allow_remote_host_priv: bool,
     /// True once a `RestartRequired` config mutation has been saved on this worker.
     pub restart_required: Arc<AtomicBool>,
+    /// True once paired credentials on this worker have been revoked (`POST /pair/revoke`).
+    pub revoked: Arc<AtomicBool>,
     /// Worker-wide single-download lock so only one download runs at a time (issue #59).
     pub download_gate: Arc<Mutex<()>>,
     /// Per-slot async locks so distinct slots (`worker-gpu` + `worker-cpu`) can
@@ -352,6 +354,7 @@ pub fn test_state_with_control_opts(
         allow_downloads,
         allow_remote_host_priv,
         restart_required: Arc::new(AtomicBool::new(false)),
+        revoked: Arc::new(AtomicBool::new(false)),
         download_gate: Arc::new(Mutex::new(())),
         slot_locks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         energy: Arc::new(crate::node_energy::NodeEnergyState::default()),
@@ -367,6 +370,9 @@ pub fn apply_paired_credentials_from_store(state: &mut NodeState) {
     let Some(creds) = crate::lan::pairing::store::load_worker_credentials(&state.state_dir) else {
         return;
     };
+    state
+        .revoked
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     if state
         .expected_token
         .as_deref()
@@ -489,6 +495,13 @@ pub fn reply(state: &NodeState, status: StatusCode, body: Value) -> Response {
 }
 
 pub fn unauthorized(state: &NodeState, headers: &HeaderMap, path: &str) -> Option<Response> {
+    if state.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+        eprintln!("locaility-node: auth rejected on {path}: worker credentials revoked");
+        return Some(json_reply(
+            StatusCode::UNAUTHORIZED,
+            json!({"error": {"message": "worker credentials revoked", "code": "unauthorized"}}),
+        ));
+    }
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
     match check_bearer_reason(auth, state.expected_token.as_deref()) {
         Ok(()) => None,
