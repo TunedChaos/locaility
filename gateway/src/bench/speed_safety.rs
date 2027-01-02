@@ -249,6 +249,42 @@ pub fn is_gateway_busy(slots_json: &Value, queue_json: &Value) -> bool {
     false
 }
 
+/// True when `model_name` can only fit a Mode B sharded slot (or is pinned to one),
+/// requiring `--mode served` instead of raw unauthenticated `llama-bench --rpc`.
+pub fn model_requires_sharded_served_bench(
+    cfg: &crate::config::Config,
+    model_name: &str,
+    spec: &crate::config::ModelSpec,
+) -> bool {
+    if cfg.slots.is_empty() || !cfg.slots.iter().any(crate::config::SlotConfig::is_sharded) {
+        return false;
+    }
+    let need = cfg.model_mem(model_name).max(spec.memory_gib);
+    let hw_prof = cfg.profile.as_deref().unwrap_or("gpu");
+    let mut fits_single = false;
+    let mut fits_sharded = false;
+    for slot in &cfg.slots {
+        let dev = crate::device::effective_device(slot, hw_prof);
+        if !crate::device::model_fits_device(&spec.device, dev) {
+            continue;
+        }
+        let node = slot.node.as_deref().unwrap_or("local");
+        let tags = crate::sched_nodes::node_tags(cfg, node);
+        if !crate::sched_nodes::pin_matches_slot(cfg, &slot.name, node, dev, tags, Some(spec)) {
+            continue;
+        }
+        if !spec.bypasses_mem_cap(&cfg.runtime) && slot.memory_gib < need {
+            continue;
+        }
+        if slot.is_sharded() {
+            fits_sharded = true;
+        } else {
+            fits_single = true;
+        }
+    }
+    fits_sharded && !fits_single
+}
+
 /// Snapshot `(slot, model)` pairs currently ready on the local host only.
 /// Remote worker slots are never included.
 pub fn snapshot_local_loaded_slots(slots_json: &Value) -> Vec<LoadedSlot> {

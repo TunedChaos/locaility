@@ -518,6 +518,14 @@ pub fn build_fleet_fit_report(
         }
     }
 
+    crate::finder::pooled::append_cluster_sharded_fit_rows(
+        cfg,
+        &targets,
+        &hw,
+        ms.usable_disk_gib,
+        &mut matrix,
+    );
+
     json!({
         "local_cpu_caps": hw.cpu_caps,
         "local_storage": hw.storage,

@@ -115,8 +115,7 @@ impl Scheduler {
                     s,
                 );
                 let node = node_label(s);
-                let healthy =
-                    !st.down_nodes.contains(&s.node) && !st.disabled_nodes.contains(&s.node);
+                let healthy = placeable(&st, s, &[]);
                 let node_tags = crate::sched_nodes::node_tags(&cfg, &node).to_vec();
                 crate::selector::SlotSnapshot {
                     name: s.name.clone(),

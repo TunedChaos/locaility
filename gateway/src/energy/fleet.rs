@@ -67,6 +67,48 @@ pub fn clear_runtime_snapshots() {
     fl.clear();
 }
 
+/// Sum measured Wh across `"local"` and remote `shard_nodes` during a sharded request.
+pub fn estimate_sharded_measured_wh(
+    conn: &Connection,
+    shard_nodes: &[String],
+    latency_ms: Option<i64>,
+) -> Option<f64> {
+    let ms = latency_ms.filter(|&v| v > 0)? as f64;
+    let hours = ms / 3_600_000.0;
+    let nodes = crate::sharding::split::normalize_shard_nodes(shard_nodes);
+    let mut sum_w = 0.0;
+    let mut any = false;
+    for node in &nodes {
+        let w_opt: Option<f64> = if node == "local" {
+            conn.query_row(
+                "SELECT COALESCE(wall_w, total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+                 FROM energy_samples ORDER BY ts DESC LIMIT 1",
+                [],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .ok()
+            .flatten()
+        } else {
+            conn.query_row(
+                "SELECT CASE
+                            WHEN wall_w IS NOT NULL THEN MAX(0.0, wall_w - COALESCE(tare_w, 0.0))
+                            ELSE COALESCE(total_w, gpu_w + COALESCE(cpu_w, 0.0), gpu_w, cpu_w)
+                        END
+                 FROM node_energy_samples WHERE node = ?1 ORDER BY ts DESC LIMIT 1",
+                rusqlite::params![node],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .ok()
+            .flatten()
+        };
+        if let Some(w) = w_opt.filter(|v| v.is_finite() && *v > 0.0) {
+            sum_w += w;
+            any = true;
+        }
+    }
+    any.then_some((sum_w * hours).max(0.0))
+}
+
 #[cfg(test)]
 pub fn clear_fleet_snapshots() {
     clear_runtime_snapshots();

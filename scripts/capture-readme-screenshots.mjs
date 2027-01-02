@@ -46,13 +46,15 @@ function parseArgs(argv) {
 function resolveGatewayBin(explicit) {
   if (explicit && fs.existsSync(explicit)) return explicit;
   for (const rel of [
+    'target/release/locaility-gateway',
+    'target/debug/locaility-gateway',
     'gateway/target/release/locaility-gateway',
     'gateway/target/debug/locaility-gateway',
   ]) {
     const full = path.join(ROOT, rel);
     if (fs.existsSync(full)) return full;
   }
-  throw new Error('locaility-gateway binary not found; build gateway first or pass --bin');
+  throw new Error('locaility-gateway binary not found; run cargo build --release --locked or pass --bin');
 }
 
 function resolvePlaywrightModule() {

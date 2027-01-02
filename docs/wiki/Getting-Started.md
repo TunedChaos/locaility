@@ -54,7 +54,7 @@ locaility install --dry-run          # preview every change
 locaility install                    # pick a layout, write config, link commands, write rules
 ```
 
-Running directly from a source checkout before `locaility` is on `PATH`? Use `bin/locaility` in place of `locaility`.
+Running directly from a source checkout before `locaility` is on `PATH`? Build and link first with `./scripts/install.sh --from-source` (or run `cargo build --release --locked` and invoke `./target/release/locaility-gateway kit ...`).
 
 `locaility install` does four things:
 

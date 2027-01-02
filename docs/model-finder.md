@@ -62,7 +62,7 @@ Exit codes: 3 repo missing or gated, 4 another download running (one download at
 Downloads of `finder.large_download_gib` (default 5) or more only run inside `finder.quiet_hours` (default 02:00-08:00, in the machine's local time; windows may wrap midnight) unless you pass `--now`. `--schedule` queues such a download in the `downloads` table of the kit database instead (it still refuses models that do not fit memory or disk). Run the queue from cron or a timer:
 
 ```
-*/30 * * * * /path/to/kit/bin/llm-find run-pending
+*/30 * * * * $HOME/.local/bin/llm-find run-pending
 ```
 
 Config, all optional:

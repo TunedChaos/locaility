@@ -80,6 +80,7 @@ mod hardware_caps_sched_tests;
 #[path = "hardware_caps_tests.rs"]
 mod hardware_caps_tests;
 mod hardware_live;
+mod hardware_net;
 mod hardware_storage;
 mod harness;
 mod history;
@@ -119,6 +120,7 @@ mod openapi;
 mod optimization;
 mod placement;
 mod planner;
+mod planner_sharded;
 mod pools;
 mod profiles;
 mod protocols;
@@ -144,6 +146,7 @@ mod secrets_store;
 mod selector;
 mod service;
 mod setup;
+mod sharding;
 mod slot_identity;
 mod slot_migration;
 mod staging;
@@ -401,6 +404,9 @@ fn main() {
 
     if mode == "kit" {
         std::process::exit(cli_kit::run(args_vec, default_state_dir()));
+    }
+    if mode == "pre_push" {
+        std::process::exit(hooks::git_hook::run_pre_push_entrypoint(default_state_dir()));
     }
 
     let rt = if matches!(mode, "gateway" | "node") {

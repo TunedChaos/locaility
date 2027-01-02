@@ -246,18 +246,22 @@ fn install_prebuilt_update_and_rules_check_work_without_python() {
 }
 
 #[test]
-#[cfg(unix)]
-fn check_version_and_bump_version_scripts_are_pure_bash() {
+fn xtask_check_version_and_bump_version_sync_and_history() {
     let root = repo_root();
-    let bump = root.join("scripts").join("bump-version");
-    let check = root.join("scripts").join("check-version");
+    let run_xtask = |cwd: &Path, args: &[&str]| {
+        Command::new("cargo")
+            .args(["run", "--locked", "--package", "xtask", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .arg("--")
+            .args(args)
+            .env("LOCAILITY_ROOT", cwd)
+            .current_dir(cwd)
+            .output()
+            .expect("run cargo xtask")
+    };
 
     // Verify repo VERSION matches Cargo.toml and Cargo.lock right now.
-    let rc = Command::new(&bump)
-        .arg("--check")
-        .current_dir(&root)
-        .output()
-        .expect("run bump-version --check");
+    let rc = run_xtask(&root, &["bump-version", "--check"]);
     assert!(
         rc.status.success(),
         "bump-version --check failed: {}{}",
@@ -268,15 +272,14 @@ fn check_version_and_bump_version_scripts_are_pure_bash() {
     // Exercise check-version against an isolated temp git repo.
     let tmp = TempDir::new("check-ver");
     let write_files = |ver: &str| {
-        fs::create_dir_all(tmp.path.join("gateway")).unwrap();
         fs::write(tmp.path.join("VERSION"), format!("{ver}\n")).unwrap();
         fs::write(
-            tmp.path.join("gateway/Cargo.toml"),
-            format!("[package]\nname = \"locaility-gateway\"\nversion = \"{ver}\"\n"),
+            tmp.path.join("Cargo.toml"),
+            format!("[workspace.package]\nversion = \"{ver}\"\n"),
         )
         .unwrap();
         fs::write(
-            tmp.path.join("gateway/Cargo.lock"),
+            tmp.path.join("Cargo.lock"),
             format!("[[package]]\nname = \"locaility-gateway\"\nversion = \"{ver}\"\n"),
         )
         .unwrap();
@@ -296,8 +299,6 @@ fn check_version_and_bump_version_scripts_are_pure_bash() {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
 
-    fs::create_dir_all(tmp.path.join("scripts")).unwrap();
-    fs::copy(&bump, tmp.path.join("scripts/bump-version")).unwrap();
     git(&["init"]);
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "user.name", "Test User"]);
@@ -307,24 +308,30 @@ fn check_version_and_bump_version_scripts_are_pure_bash() {
     let init_sha = git(&["rev-parse", "HEAD"]);
 
     // Same version fails.
-    let rc = Command::new(&check)
-        .arg("HEAD")
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .unwrap();
+    let rc = run_xtask(&tmp.path, &["check-version", "HEAD"]);
     assert_eq!(rc.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&rc.stdout).contains("was not increased"));
 
     // Increased version passes.
     write_files("0.1.1");
-    let rc = Command::new(&check)
-        .arg("HEAD")
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .unwrap();
+    let rc = run_xtask(&tmp.path, &["check-version", "HEAD"]);
     assert!(
         rc.status.success(),
         "{}{}",
+        String::from_utf8_lossy(&rc.stdout),
+        String::from_utf8_lossy(&rc.stderr)
+    );
+
+    // Verify CRLF line endings in Cargo.toml / Cargo.lock pass bump-version --check.
+    for name in ["VERSION", "Cargo.toml", "Cargo.lock"] {
+        let p = tmp.path.join(name);
+        let crlf = fs::read_to_string(&p).unwrap().replace('\n', "\r\n");
+        fs::write(&p, crlf).unwrap();
+    }
+    let rc = run_xtask(&tmp.path, &["bump-version", "--check"]);
+    assert!(
+        rc.status.success(),
+        "CRLF bump-version --check failed: {}{}",
         String::from_utf8_lossy(&rc.stdout),
         String::from_utf8_lossy(&rc.stderr)
     );
@@ -335,11 +342,7 @@ fn check_version_and_bump_version_scripts_are_pure_bash() {
     write_files("0.1.0");
     git(&["add", "."]);
     git(&["commit", "-m", "lower 0.1.0"]);
-    let rc = Command::new(&check)
-        .args(["--each-commit", &init_sha])
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .unwrap();
+    let rc = run_xtask(&tmp.path, &["check-version", "--each-commit", &init_sha]);
     assert_eq!(rc.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&rc.stdout).contains("lowered VERSION"));
 }
@@ -457,13 +460,63 @@ fn install_sh_offline_install_upgrade_and_tamper_rejection() {
         !bad.status.success(),
         "tampered archive must fail verification"
     );
+
+    // Unrelated Rust repo with Cargo.toml + VERSION (no rules/local-first.md) must NOT be treated as a LocAIlity checkout.
+    let unrelated = TempDir::new("unrelated-rust");
+    fs::write(
+        unrelated.path.join("Cargo.toml"),
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(unrelated.path.join("VERSION"), "0.1.0\n").unwrap();
+    let ext_script = tmp.path.join("standalone-install.sh");
+    fs::copy(&installer, &ext_script).unwrap();
+    let fake_cargo_dir = tmp.path.join("fakebin");
+    fs::create_dir_all(&fake_cargo_dir).unwrap();
+    for tool in ["cargo", "git"] {
+        let p = fake_cargo_dir.join(tool);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path_env = format!(
+        "{}:{}",
+        fake_cargo_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let dry = Command::new("sh")
+        .arg(&ext_script)
+        .args(["--from-source", "--dry-run", "--yes", "--bin-dir"])
+        .arg(&bin_dir)
+        .current_dir(&unrelated.path)
+        .env("PATH", path_env)
+        .output()
+        .expect("run install.sh --from-source --dry-run");
+    let dry_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&dry.stdout),
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert!(
+        dry_out.contains("git clone --depth 1"),
+        "unrelated Rust repo falsely matched as LocAIlity checkout: {dry_out}"
+    );
 }
 
 #[test]
-#[cfg(unix)]
 fn check_file_size_enforces_limit_and_ratchet_baseline() {
     let root = repo_root();
-    let script = root.join("scripts").join("check-file-size.sh");
+    let run_fs = |cwd: &Path, args: &[&str]| {
+        Command::new("cargo")
+            .args(["run", "--locked", "--package", "xtask", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .args(["--", "check-file-size"])
+            .args(args)
+            .env("LOCAILITY_ROOT", cwd)
+            .current_dir(cwd)
+            .output()
+            .expect("run cargo xtask check-file-size")
+    };
 
     let tmp = TempDir::new("file-size-ratchet");
     let git = |args: &[&str]| {
@@ -484,28 +537,30 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
     git(&["config", "user.email", "test@example.com"]);
     git(&["config", "user.name", "Test User"]);
     fs::create_dir_all(tmp.path.join("src")).unwrap();
-    fs::write(tmp.path.join("src/ok.rs"), "fn a() {}\n".repeat(5)).unwrap();
-    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(12)).unwrap();
+    fs::write(
+        tmp.path.join("src/ok.rs"),
+        "// src/ok.rs\n".to_string() + &"fn a() {}\n".repeat(4),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path.join("src/big.rs"),
+        "// src/big.rs\n".to_string() + &"fn b() {}\n".repeat(11),
+    )
+    .unwrap();
     git(&["add", "."]);
 
     // Exceeding limit without baseline fails.
-    let fail = Command::new(&script)
-        .args(["--limit", "10"])
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .expect("run check-file-size");
+    let fail = run_fs(&tmp.path, &["--limit", "10"]);
     assert_eq!(fail.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&fail.stdout).contains("src/big.rs"));
 
     // Baseline allows grandfathered file at or below its recorded max.
     let bl = tmp.path.join(".file-size-baseline");
     fs::write(&bl, "# ratchet baseline\n12 src/big.rs\n").unwrap();
-    let pass = Command::new(&script)
-        .args(["--limit", "10", "--baseline"])
-        .arg(&bl)
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .expect("run check-file-size with baseline");
+    let pass = run_fs(
+        &tmp.path,
+        &["--limit", "10", "--baseline", bl.to_str().unwrap()],
+    );
     assert!(
         pass.status.success(),
         "expected pass: {}{}",
@@ -514,25 +569,34 @@ fn check_file_size_enforces_limit_and_ratchet_baseline() {
     );
 
     // Growing a grandfathered file past its baseline max fails.
-    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(13)).unwrap();
-    let grow = Command::new(&script)
-        .args(["--limit", "10", "--baseline"])
-        .arg(&bl)
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .expect("run check-file-size on regressed file");
+    fs::write(
+        tmp.path.join("src/big.rs"),
+        "// src/big.rs\n".to_string() + &"fn b() {}\n".repeat(12),
+    )
+    .unwrap();
+    let grow = run_fs(
+        &tmp.path,
+        &["--limit", "10", "--baseline", bl.to_str().unwrap()],
+    );
     assert_eq!(grow.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&grow.stdout).contains("exceeds baseline max 12"));
 
     // Shrinking under limit passes normally, fails --strict-baseline until removed.
-    fs::write(tmp.path.join("src/big.rs"), "fn b() {}\n".repeat(8)).unwrap();
-    let strict = Command::new(&script)
-        .args(["--limit", "10", "--baseline"])
-        .arg(&bl)
-        .arg("--strict-baseline")
-        .env("LOCAILITY_ROOT", &tmp.path)
-        .output()
-        .expect("run check-file-size strict");
+    fs::write(
+        tmp.path.join("src/big.rs"),
+        "// src/big.rs\n".to_string() + &"fn b() {}\n".repeat(7),
+    )
+    .unwrap();
+    let strict = run_fs(
+        &tmp.path,
+        &[
+            "--limit",
+            "10",
+            "--baseline",
+            bl.to_str().unwrap(),
+            "--strict-baseline",
+        ],
+    );
     assert_eq!(strict.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&strict.stdout).contains("remove from baseline"));
 }

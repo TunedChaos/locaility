@@ -525,6 +525,7 @@ pub(super) async fn rpc_tunnel(State(state): State<NodeState>, req: Request<Body
                 heartbeat_interval: DEFAULT_HEARTBEAT_INTERVAL,
                 dead_peer_timeout: DEFAULT_DEAD_PEER_TIMEOUT,
                 last_heartbeat_ms: Some(Arc::clone(&sess.last_heartbeat_ms)),
+                fail_on_remote_close: false,
             },
         )
         .await;

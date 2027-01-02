@@ -162,18 +162,23 @@ pub(super) fn build_rust_gateway(
     let jobs = std::thread::available_parallelism()
         .map(|n| (n.get() / 2).clamp(1, 8))
         .unwrap_or(1);
-    let gw_dir = kit_root.join("gateway");
+    let build_dir = if kit_root.join("Cargo.toml").is_file() {
+        kit_root.clone()
+    } else {
+        kit_root.join("gateway")
+    };
     let exe_name = if cfg!(windows) {
         "locaility-gateway.exe"
     } else {
         "locaility-gateway"
     };
-    let rel_bin = gw_dir.join("target").join("release").join(exe_name);
+    let rel_bin = build_dir.join("target").join("release").join(exe_name);
     let dest = bin_dir.join(exe_name);
 
     println!("\n== Gateway");
     println!(
-        "  Building the Rust gateway from source: cargo build --release --locked -j {jobs} in gateway/"
+        "  Building the Rust gateway from source: cargo build --release --locked -j {jobs} in {}",
+        build_dir.display()
     );
     if dry_run {
         println!("  would install binary to {}", dest.display());
@@ -190,7 +195,7 @@ pub(super) fn build_rust_gateway(
     };
     let out = cmd
         .args(["build", "--release", "--locked", "-j", &jobs.to_string()])
-        .current_dir(&gw_dir)
+        .current_dir(&build_dir)
         .output()
         .map_err(|e| format!("failed to run cargo build: {e}"))?;
     if !out.status.success() {

@@ -63,6 +63,13 @@ pub fn cmd_status(argv: &[String], state_dir: &Path) -> Result<i32, FindError> {
     println!("HF hub:        {}", st.hub);
     println!("profile:       {}", st.profile);
     println!("memory budget: {} GiB", fmt_gib(st.memory_budget_gib));
+    if let Some(pooled) = st.pooled_vram_budget_gib {
+        println!(
+            "pooled VRAM:   {} GiB ({})",
+            fmt_gib(pooled),
+            st.pooled_shard_nodes.join(" + ")
+        );
+    }
     println!(
         "free disk:     {} GiB (margin {} GiB -> usable {} GiB)",
         fmt_gib(st.disk_free_gib),
@@ -244,7 +251,11 @@ pub fn need_report(
     let cfg = load_state_config(state_dir);
     let (caps, _) = load_catalog(state_dir)?;
     let st: MachineState = machine_state(&cfg, state_dir, opts.max_gb);
-    let budget_gib = opts.max_gb.unwrap_or(st.memory_budget_gib);
+    let budget_gib = opts.max_gb.unwrap_or_else(|| {
+        st.pooled_vram_budget_gib
+            .unwrap_or(st.memory_budget_gib)
+            .max(st.memory_budget_gib)
+    });
     let resolved = resolve(words, &caps)?;
 
     let mut covered = BTreeMap::new();
@@ -284,6 +295,7 @@ pub fn need_report(
         candidates,
         budget: json!({
             "memory_budget_gib": st.memory_budget_gib,
+            "pooled_vram_budget_gib": st.pooled_vram_budget_gib,
             "free_disk_gib": st.disk_free_gib,
             "disk_margin_gib": st.disk_margin_gib,
             "quiet_hours": st.quiet_hours,

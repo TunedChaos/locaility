@@ -25,12 +25,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: No tracked Python policy check
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: .
+      - name: Compile xtask runner
         shell: bash
-        run: ./scripts/check-no-python.sh
+        run: cargo build --locked --package xtask
+      - name: Repository language and header policy check
+        shell: bash
+        run: ./target/debug/xtask check-repo
       - name: File-size ratchet check
         shell: bash
-        run: ./scripts/check-file-size.sh --strict-baseline
+        run: ./target/debug/xtask check-file-size --strict-baseline
       - name: VERSION check
         shell: bash
         env:
@@ -40,15 +49,15 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            ./scripts/check-version "$PR_BASE"
+            ./target/debug/xtask check-version "$PR_BASE"
           elif [ "$REF_NAME" = "main" ]; then
             if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-              ./scripts/check-version --each-commit "$BEFORE"
+              ./target/debug/xtask check-version --each-commit "$BEFORE"
             else
-              ./scripts/check-version HEAD~1
+              ./target/debug/xtask check-version HEAD~1
             fi
           else
-            ./scripts/bump-version --check
+            ./target/debug/xtask bump-version --check
           fi
       - name: Interface freeze check
         shell: bash
@@ -59,24 +68,24 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT" = "pull_request" ] && [ -n "$PR_BASE" ]; then
-            ./scripts/check-interface-freeze.sh --base "$PR_BASE"
+            ./target/debug/xtask check-interface-freeze --base "$PR_BASE"
           elif [ "$REF_NAME" = "main" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            ./scripts/check-interface-freeze.sh --base "$BEFORE"
+            ./target/debug/xtask check-interface-freeze --base "$BEFORE"
           else
-            ./scripts/check-interface-freeze.sh
+            ./target/debug/xtask check-interface-freeze
           fi
       - name: Wiki validation (dry-run)
         shell: bash
-        run: ./scripts/sync-wiki.sh --dry-run
+        run: ./target/debug/xtask sync-wiki --dry-run
       - name: Privacy and hygiene scrub check
         shell: bash
-        run: ./scripts/scrub-check.sh
+        run: ./target/debug/xtask scrub
       - name: Documentation sync and contract parity check
         shell: bash
-        run: ./scripts/check-docs-sync.sh
+        run: ./target/debug/xtask check-docs-sync
       - name: Homebrew formula generator self-test
         shell: bash
-        run: ./scripts/render-homebrew-formula.sh --check
+        run: ./target/debug/xtask render-homebrew-formula --check
 
   rust:
     runs-on: ${{ matrix.os }}
@@ -84,9 +93,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    defaults:
-      run:
-        working-directory: gateway
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -95,10 +101,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: gateway
+          workspaces: .
       - name: Frontend unit tests, typecheck, and build
         shell: bash
-        working-directory: .
         run: |
           set -euo pipefail
           node -v
@@ -109,25 +114,24 @@ jobs:
           npm --prefix dashboard run build
       - name: cargo fmt
         shell: bash
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
       - name: cargo clippy
         shell: bash
         env:
           LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: cargo-deny supply-chain check
         if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          manifest-path: gateway/Cargo.toml
+          manifest-path: Cargo.toml
           arguments: --locked
           command: check
           command-arguments: advisories licenses sources
       - name: Third-party notices and catalog licensing parity check
         if: runner.os == 'Linux'
         shell: bash
-        working-directory: .
-        run: node ./scripts/gen-third-party-notices.mjs --check
+        run: cargo xtask notices --check
       - name: cargo build
         shell: bash
         env:
@@ -137,14 +141,13 @@ jobs:
         shell: bash
         env:
           LOCAILITY_SKIP_DASHBOARD_BUILD: "1"
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Standalone binary smoke check (no Python required)
         shell: bash
-        working-directory: .
         run: |
           set -euo pipefail
           EXT=""; if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
-          GW="$(pwd)/gateway/target/release/locaility-gateway${EXT}"
+          GW="$(pwd)/target/release/locaility-gateway${EXT}"
           STATE="$(mktemp -d)"
           trap 'rm -rf "$STATE"' EXIT
           "$GW" --version
@@ -162,7 +165,6 @@ jobs:
       - name: Deterministic installer verification (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        working-directory: .
         run: |
           set -euo pipefail
           VER="$(tr -d '[:space:]' < VERSION)"
@@ -181,7 +183,7 @@ jobs:
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/archive" "$WORK/bin" "$WORK/stage"
-          cp gateway/target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
+          cp target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
           tar -czf "$WORK/archive/$ARCHIVE" -C "$WORK/stage" locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md
           if command -v sha256sum >/dev/null 2>&1; then
             (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
@@ -208,7 +210,6 @@ jobs:
       - name: Clean-room /bin/sh and INSTALL.md walkthrough smoke check
         if: runner.os == 'Linux'
         shell: bash
-        working-directory: .
         run: |
           set -euo pipefail
           REPO="$(pwd)"
@@ -222,7 +223,7 @@ jobs:
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/archive" "$WORK/home" "$WORK/cwd" "$WORK/stage"
-          cp gateway/target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
+          cp target/release/locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md "$WORK/stage/"
           tar -czf "$WORK/archive/$ARCHIVE" -C "$WORK/stage" locaility-gateway LICENSE LICENSE-APACHE NOTICE ATTRIBUTIONS.md DISCLAIMER.md THIRD_PARTY_NOTICES.md
           (cd "$WORK/archive" && sha256sum "$ARCHIVE" > SHA256SUMS)
           (
@@ -250,7 +251,6 @@ jobs:
       - name: Dashboard Playwright verification
         if: runner.os == 'Linux'
         shell: bash
-        working-directory: .
         run: |
           set -euo pipefail
           PW_DIR="$(mktemp -d)"
@@ -258,11 +258,10 @@ jobs:
           npm install --no-save --prefix "$PW_DIR" playwright
           "$PW_DIR/node_modules/.bin/playwright" install --with-deps chromium
           PLAYWRIGHT_MODULE="$PW_DIR/node_modules/playwright" \
-            ./scripts/run-dashboard-playwright.sh --bin "$(pwd)/gateway/target/release/locaility-gateway"
+            cargo xtask playwright --bin "$(pwd)/target/release/locaility-gateway"
       - name: Deterministic installer verification (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        working-directory: .
         run: |
           $ErrorActionPreference = "Stop"
           $ver = (Get-Content -Raw VERSION).Trim()
@@ -274,7 +273,7 @@ jobs:
           try {
             $stageDir = Join-Path $work "stage"
             New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-            Copy-Item -LiteralPath "gateway\target\release\locaility-gateway.exe", "LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md" -Destination $stageDir -Force
+            Copy-Item -LiteralPath "target\release\locaility-gateway.exe", "LICENSE", "LICENSE-APACHE", "NOTICE", "ATTRIBUTIONS.md", "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md" -Destination $stageDir -Force
             $zipPath = Join-Path $archDir $archive
             Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -Force
             $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()

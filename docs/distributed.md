@@ -307,14 +307,39 @@ End-to-end, adding one more machine to the pool:
 - Migrating an existing static `nodes` map to discovery is incremental: move entries into the discovery file one at a time; static entries keep winning on collision until you remove them from `config.json`.
 - The enriched `/admin/nodes` fields and the discovery endpoints are additive; existing dashboard and CLI consumers keep working.
 
-## 5. Mode B Worker RPC Transport & Config Hooks (Cross-Node Sharding)
+## 5. Mode B Automated Sharding & Config Hooks (Cross-Node Sharding)
 
-For models larger than any single node's VRAM, `locaility-node` manages `llama.cpp` `rpc-server` workers over the existing signed worker port (`18770`, zero extra router or firewall ports) alongside the explicit runtime hooks:
+For models larger than any single node's VRAM, LocAIlity orchestrates cross-node `llama.cpp` RPC sharding automatically over the existing signed worker port (`18770`, zero extra router or firewall ports), coexisting alongside single-node Mode A slots and explicit runtime hooks:
 
+- **Coordinator sharded slots (`slots[].shard_nodes`)**:
+  - Declare a pooled sharded slot alongside your normal Mode A single-node slots in coordinator `config.json`:
+    ```json
+    {
+      "slots": [
+        { "name": "local-gpu", "memory_gib": 16.0 },
+        { "name": "worker-a-gpu", "node": "worker-a", "memory_gib": 16.0 },
+        {
+          "name": "cluster-sharded",
+          "memory_gib": 32.0,
+          "shard_nodes": ["local", "worker-a"],
+          "allow_cpu_shards": false
+        }
+      ]
+    }
+    ```
+  - Models that fit any single-node Mode A slot always prefer Mode A (zero LAN tensor hops). Models too large for every single node automatically place onto `cluster-sharded`, evicting idle Mode A slots on participating `shard_nodes`, locking all participating nodes in `/control/config` while active, and enforcing scheduler mutual exclusion so Mode A and Mode B never double-book GPU memory.
+  - On load, the coordinator starts remote `rpc-server` sessions via signed `POST /rpc/start` (with automatic `/rpc/stop` rollback if any worker rejects or reports `409 node_busy`), opens local loopback ChaCha20-Poly1305 tunnel forwarders, computes proportional `--tensor-split` weights (ordering remote RPC workers first and local GPUs last to match upstream `llama.cpp` device registration), and launches isolated `llama-server` with `GGML_RPC_NO_COMM=1` and `--split-mode layer`. By default, GPU hosts allocate shards from GPU VRAM only (`allow_cpu_shards: false`); CPU-only nodes or slots with `"allow_cpu_shards": true` may contribute system RAM.
 - **Authenticated loopback `rpc-server` + ChaCha20-Poly1305 tunnel (`locaility-node /rpc/*`)**:
   - Upstream `rpc-server` has no authentication of its own, so `locaility-node` never binds `rpc-server` to a LAN interface. Instead, `POST /rpc/start` spawns `rpc-server -H 127.0.0.1 -p <ephemeral>` on worker loopback only after verifying Bearer auth, an HMAC-SHA256 request signature, a private LAN/WireGuard/Tailscale peer IP, a non-empty coordinator allowlist (`--allow-coordinator <UUID_OR_CIDR>` or `node.allowed_coordinators` in worker `config.json`, populated automatically during `locaility node add --ssh`), and the worker busy guard (`409 node_busy` when local slots/downloads are active, UPS is on battery, compilers or `node.protected_processes` are running, `app_guard` defers heavy jobs, CPU load is `>= 70%`, or usable VRAM/RAM after reserves is insufficient).
   - When usable disk after `resources.reserved_disk` is at least `1.15x` the requested shard size, `locaility-node` enables `rpc-server -c` (`LLAMA_CACHE=<state_dir>/cache/rpc`) so warm reloads reuse local tensor files instead of re-uploading multi-GiB weights across the LAN (`POST /control/models` `"action": "prune"` reclaims cached tensor files when idle).
   - Coordinator traffic upgrades over `GET /rpc/tunnel?session=<id>&conn=<n>` (`Upgrade: locaility-rpc-v1`) on port `18770`, pins `X-Locaility-Node-Id`, derives per-connection directional keys from the shared signing secret and nonces, and encrypts every frame (`<= 64 KiB`) in-band with pure-Rust RFC 8439 ChaCha20-Poly1305 AEAD plus `2s` `Ping`/`Pong` heartbeats (`6s` dead-peer timeout). Because raw HTTP/1.1 socket upgrades cannot traverse `https://` TLS-terminating reverse proxies, Mode B shard workers require direct LAN, WireGuard, or Tailscale `http://` URLs with `"allow_plaintext": true`.
+- **Shard health, fast teardown, bandit/energy attribution & lifecycle parity**:
+  - The coordinator monitors every active shard via non-intrusive `GET /rpc/status` checks and `2s` AEAD tunnel heartbeats. If any participating shard worker drops mid-request or exits unexpectedly, the coordinator immediately closes local tunnel forwarders, terminates the sharded `llama-server` process (eliminating silent `ggml-rpc` TCP hangs), sends concurrent `/rpc/stop` requests to surviving workers so healthy nodes return to Mode A, and surfaces HTTP `503` or an OpenAI SSE error event with `"code": "shard_node_unavailable"` naming the dropped worker (with a single-retry fallback when routed through a `pools.<name>` virtual pool containing a healthy single-node fallback member). Once all `shard_nodes` pass `/health` again, the sharded session reloads lazily on the next request.
+  - Sharded executions isolate empirical bandit posteriors under a composite fleet fingerprint (`fp_sharded_<16hex>`, `execution_mode = "sharded"`), incorporate LAN weight-upload and per-token hop latency priors so qualifying single-node Mode A models win first, sum tared active wattage across `local` and remote `shard_nodes`, restrict `locaility bench speed` on sharded-only models to `--mode served` (skipping raw unauthenticated `llama-bench --rpc`), and honor `idle_timeout_s`, `02:00-08:00` quiet hours, persistent `X-LOCAILITY-Task` holds, cooperative unload, and `llm-use down`.
+- **Capacity planner, link-speed warnings, pooled `llm-find` & `locaility doctor`**:
+  - `locaility plan` inspects active non-loopback LAN interface speed (`net_max_mbps`, `net_kind`) and offers an opt-in `pooled-sharded` layout whenever pooled GPU VRAM across `local` and enabled worker nodes exceeds every single node's VRAM budget, showing the per-node GiB/percentage split and warning on `< 2.5 Gbps` (`1GbE` or `Wi-Fi`) links compared to `10GbE+`.
+  - `llm-find status` reports `pooled_vram_budget_gib` and `pooled_shard_nodes` when 2+ GPU nodes are configured; `llm-find need` and `llm-find get` dry-runs classify oversized models that fit pooled VRAM as `[FITS, fit=sharded]`; `llm-find fit` adds a `"node": "cluster-sharded"` matrix row with link-speed-adjusted `est_tok_s` and warnings; and `llm-find prune` (as well as worker `POST /control/models` `"action": "prune"`) reports and reclaims `<state_dir>/cache/rpc` cached tensor files when idle.
+  - `locaility doctor` adds a deterministic `sharding_readiness` check validating sharded slot node references, direct `http://` + `allow_plaintext` AEAD tunnel compatibility (flagging unsupported `https://` reverse-proxy shard URLs), worker `node.allowed_coordinators` and `rpc-server` binary availability, and `1GbE` / `Wi-Fi` link-speed warnings.
 - **Explicit runtime config hooks**:
   - **llama.cpp RPC (manual override)**: `"rpc_workers": ["127.0.0.1:50052"]` (plus optional `"tensor_split": "1,1"`) in `config.json`. Never bind manual `rpc-server` to `0.0.0.0` on untrusted networks.
   - **vLLM + Ray**: start a Ray cluster (`ray start --head` / `ray start --address=...`), then set `"distributed_executor_backend": "ray"` and `"pipeline_parallel_size": 2` on the slot/model.
@@ -471,8 +496,8 @@ For complex tasks with multiple non-conflicting subtasks (for example heavy codi
 Run everything without GPUs or multiple machines:
 
 ```sh
-cargo test --manifest-path gateway/Cargo.toml --locked
-cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
 ```
 
 The Rust unit and integration test suites cover:
@@ -511,10 +536,10 @@ On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
 
 1. **Inspect version, rules, and planner output**:
    ```sh
-   bin/locaility --version
-   bin/locaility rules check
-   bin/locaility detect
-   bin/locaility plan
+   locaility --version
+   locaility rules check
+   locaility detect
+   locaility plan
    ```
    Confirm the version matches `VERSION` (`0.4.1+`), rule files are up to date, and `3x H100` proposes `1` (PP=3), `2-mixed` (`[0,1]` + `[2]`), and `3` (3x 1-GPU).
 2. **Verify GPU isolation (`nvidia-smi`)**:
@@ -532,7 +557,7 @@ On a 2, 3, or 4 GPU machine (for example 2-4x NVIDIA H100):
    - On Worker (`198.51.100.20`):
      ```sh
      export LOCAILITY_NODE_TOKEN="test-cluster-secret"
-     bin/locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
+     locaility-node --host 0.0.0.0 --port 18770 --advertise-host 198.51.100.20
      ```
    - On Coordinator (`198.51.100.10`): configure `nodes.worker-a` and a slot with `"node": "worker-a"`, export the same `LOCAILITY_NODE_TOKEN`, start `llm-use gateway start`, and run `llm-ask <model> "Reply ready."`.
    - Confirm `GET /admin/slots` shows `"node": "worker-a"` and the request succeeds with `X-LOCAILITY-Slot` pointing to the remote slot.

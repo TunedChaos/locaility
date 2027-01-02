@@ -185,6 +185,19 @@ pub struct SlotConfig {
     /// gateway-level idle_timeout_s.
     #[serde(default)]
     pub idle_timeout_s: Option<u64>,
+    /// Participating node names for Mode B cross-node sharding (e.g. ["local", "worker-a"]).
+    #[serde(default)]
+    pub shard_nodes: Vec<String>,
+    /// Allow CPU RAM shard allocations on GPU nodes (default false: GPU VRAM only unless CPU-only node).
+    #[serde(default)]
+    pub allow_cpu_shards: bool,
+}
+
+impl SlotConfig {
+    pub fn is_sharded(&self) -> bool {
+        let nodes = crate::sharding::split::normalize_shard_nodes(&self.shard_nodes);
+        nodes.len() >= 2 || nodes.iter().any(|n| n != "local")
+    }
 }
 
 impl Default for SlotConfig {
@@ -210,6 +223,8 @@ impl Default for SlotConfig {
             storage_pool: None,
             keep_warm: false,
             idle_timeout_s: None,
+            shard_nodes: Vec::new(),
+            allow_cpu_shards: false,
         }
     }
 }

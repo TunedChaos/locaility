@@ -3,27 +3,27 @@
 
 # Release Checklist
 
-Use this checklist before cutting any LocAIlity release (`0.9.x` and `1.x`). Every automated gate can be run in one step via [`scripts/release-preflight.sh`](../scripts/release-preflight.sh).
+Use this checklist before cutting any LocAIlity release (`0.9.x` and `1.x`). Every automated gate can be run in one step via `cargo xtask preflight` ([`crates/xtask/src/preflight.rs`](../crates/xtask/src/preflight.rs)).
 
 ## 1. Automated Preflight (Required on Every Release PR)
 
-Run the unified preflight script from a clean feature branch rebased on `origin/main`:
+Run the unified preflight command from a clean feature branch rebased on `origin/main`:
 
 ```sh
-./scripts/release-preflight.sh --base origin/main --with-playwright
+llm-use run --errors-only -- cargo xtask preflight --base origin/main --with-playwright
 ```
 
 This verifies all of the following fail-closed checks:
 
-- [ ] **Rust formatting and lints:** `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` pass with zero warnings.
-- [ ] **Supply-chain audit:** `cargo-deny --manifest-path gateway/Cargo.toml --locked check advisories licenses sources` reports zero advisories, permissive-only third-party licenses, and crates.io-only sources.
-- [ ] **Full Rust unit, integration, and chaos suites:** `cargo test --manifest-path gateway/Cargo.toml --locked` passes (including `interface_freeze`, `http_security`, `protocol_conformance`, `queue_cancel`, `strategy_placement`, `platform_installer`, `self_update_completions`, and `chaos_soak`).
-- [ ] **Interface contract freeze:** `./scripts/check-interface-freeze.sh --base origin/main` confirms zero unversioned breaking changes across config, SQLite schemas, `/admin/*` APIs, CLI subcommands, and MCP tools.
-- [ ] **Code hygiene and zero-Python invariants:** `./scripts/check-file-size.sh --strict-baseline` (750-line cap), `./scripts/check-no-python.sh`, and `./scripts/scrub-check.sh` (zero PII, hostnames, RFC1918 IPs, or forbidden dashes) all pass clean.
-- [ ] **Documentation and wiki sync:** `./scripts/check-docs-sync.sh` and `./scripts/sync-wiki.sh --dry-run` confirm valid links, contract parity, and clean wiki pages.
-- [ ] **Homebrew formula generator:** `./scripts/render-homebrew-formula.sh --check` passes Ruby syntax validation (`ruby -c`) and fail-closed missing-digest verification.
-- [ ] **Version bump alignment:** `./scripts/bump-version --check` and `./scripts/check-version origin/main` confirm `VERSION`, `gateway/Cargo.toml`, `gateway/Cargo.lock`, and `packaging/homebrew/locaility.rb` match and strictly increase from `origin/main`.
-- [ ] **Dashboard UI verification:** `./scripts/run-dashboard-playwright.sh` passes all 13 Playwright suites against isolated open and admin-token gateways.
+- [ ] **Rust formatting and lints:** `cargo fmt --all -- --check` and `cargo clippy --workspace --locked --all-targets -- -D warnings` pass with zero warnings.
+- [ ] **Supply-chain audit:** `cargo-deny --locked check advisories licenses sources` reports zero advisories, permissive-only third-party licenses, and crates.io-only sources.
+- [ ] **Full Rust unit, integration, and chaos suites:** `cargo test --workspace --locked` passes (including `interface_freeze`, `http_security`, `protocol_conformance`, `queue_cancel`, `strategy_placement`, `platform_installer`, `self_update_completions`, and `chaos_soak`).
+- [ ] **Interface contract freeze:** `cargo xtask check-interface-freeze --base origin/main` confirms zero unversioned breaking changes across config, SQLite schemas, `/admin/*` APIs, CLI subcommands, and MCP tools.
+- [ ] **Code hygiene and zero-Python invariants:** `cargo xtask check-file-size --strict-baseline` (750-line cap), `cargo xtask check-repo`, and `cargo xtask scrub` (zero PII, hostnames, RFC1918 IPs, or forbidden dashes) all pass clean.
+- [ ] **Documentation, notices, and wiki sync:** `cargo xtask check-docs-sync`, `cargo xtask notices --check`, and `cargo xtask sync-wiki --dry-run` confirm valid links, contract parity, third-party notices, and clean wiki pages.
+- [ ] **Homebrew formula generator:** `cargo xtask render-homebrew-formula --check` passes Ruby syntax validation (`ruby -c`) and fail-closed missing-digest verification.
+- [ ] **Version bump alignment:** `cargo xtask bump-version --check` and `cargo xtask check-version origin/main` confirm `VERSION`, `Cargo.toml`, and `Cargo.lock` match and strictly increase from `origin/main`.
+- [ ] **Dashboard UI verification:** `cargo xtask playwright` passes all Playwright suites against isolated open and admin-token gateways.
 
 ## 2. Manual Review Before Merging to `main`
 

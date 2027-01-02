@@ -33,6 +33,13 @@ pub(crate) fn slot_mode_and_runtime(
     model_name: Option<&str>,
 ) -> (String, String) {
     let cfg_slot = cfg.slots.iter().find(|s| s.name == slot_name);
+    if cfg_slot.is_some_and(SlotConfig::is_sharded) {
+        let rt = model_name
+            .and_then(|m| cfg.models.get(m))
+            .map(|sp| resolve_effective_runtime(cfg, cfg_slot, sp).0)
+            .unwrap_or_else(|| default_slot_runtime(cfg, cfg_slot));
+        return ("sharded".to_string(), rt);
+    }
     let eff_slot_dev = if !slot_device.trim().is_empty() {
         slot_device
     } else if let Some(cs) = cfg_slot {

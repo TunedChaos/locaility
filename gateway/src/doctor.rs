@@ -129,6 +129,9 @@ pub fn collect(state_dir: &Path) -> Vec<Check> {
     if let Some(ups_chk) = ups_health_check(state_dir) {
         checks.push(ups_chk);
     }
+    if let Some(shard_chk) = crate::planner_sharded::doctor_sharding_check(state_dir, &cfg) {
+        checks.push(shard_chk);
+    }
     checks.extend(crate::harness::auto_select::doctor_harness_and_intel_checks(state_dir));
     checks
 }

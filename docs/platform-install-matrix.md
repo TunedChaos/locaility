@@ -58,5 +58,5 @@ All 33 platforms are verified automatically on every CI run by [`gateway/tests/p
 ## Running the Suite Locally
 
 ```sh
-cargo test --manifest-path gateway/Cargo.toml --locked --test platform_installer
+cargo test --package locaility-gateway --locked --test platform_installer
 ```

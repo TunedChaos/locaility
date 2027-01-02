@@ -531,6 +531,26 @@ pub fn pick_quant_by_estimate(
             best.3.clone(),
         ));
     }
+    let mut sharded: Vec<_> = rows.iter().filter(|r| r.3.fits == "sharded").collect();
+    sharded.sort_by_key(|r| pref_rank(&r.0));
+    if let Some(best) = sharded.iter().find(|r| pref_rank(&r.0) < 99) {
+        return Some((
+            best.0.clone(),
+            best.1,
+            false,
+            best.2.clone(),
+            best.3.clone(),
+        ));
+    }
+    if let Some(best) = sharded.into_iter().max_by_key(|r| r.1) {
+        return Some((
+            best.0.clone(),
+            best.1,
+            false,
+            best.2.clone(),
+            best.3.clone(),
+        ));
+    }
     let mut offload: Vec<_> = rows.iter().filter(|r| r.3.fits == "offload").collect();
     offload.sort_by_key(|r| (pref_rank(&r.0), r.1));
     if let Some(best) = offload.first() {

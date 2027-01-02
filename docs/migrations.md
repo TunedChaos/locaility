@@ -13,7 +13,7 @@ Licensed under the Apache License, Version 2.0. See `LICENSE-DOCS`.
 LocAIlity versions six public interfaces independently. Their normative
 machine-readable inventory lives in
 [`docs/interface-contract.json`](interface-contract.json) and is enforced in
-CI by `scripts/check-interface-freeze.sh` and `gateway/tests/interface_freeze.rs`.
+CI by `cargo xtask check-interface-freeze` and `gateway/tests/interface_freeze.rs`.
 
 | Contract | Key | Current Version | Scope |
 | --- | --- | --- | --- |

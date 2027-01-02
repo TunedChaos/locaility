@@ -2,14 +2,14 @@
 
 `SPDX-License-Identifier: Apache-2.0`
 
-This file lists third-party open-source software libraries compiled or bundled into prebuilt **LocAIlity** binaries (`locaility-gateway` and its embedded static Dashboard frontend). It is generated deterministically by `scripts/gen-third-party-notices.mjs` and verified in CI.
+This file lists third-party open-source software libraries compiled or bundled into prebuilt **LocAIlity** binaries (`locaility-gateway` and its embedded static Dashboard frontend). It is generated deterministically by `cargo xtask notices` and verified in CI.
 
 - For external datasets, intelligence feeds, user-space coding harnesses, inference runtimes, and open-weight model family notices, see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 - For LocAIlity dual-licensing terms and warranty disclaimers, see [NOTICE](NOTICE), [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE), and [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Multi-Licensing Election & Permissive Supply-Chain Policy
 
-Every third-party dependency compiled into `locaility-gateway` is verified in CI by `cargo-deny check licenses` against a strict permissive-only allowlist (`gateway/deny.toml`). Where a dependency offers a disjunctive dual or triple license (for example `MIT OR Apache-2.0`, `Apache-2.0 OR BSL-1.0`, or `MIT OR Apache-2.0 OR LGPL-2.1-or-later`), Tuned Chaos LLC elects the permissive **MIT** or **Apache-2.0** license option.
+Every third-party dependency compiled into `locaility-gateway` is verified in CI by `cargo-deny check licenses` against a strict permissive-only allowlist (`deny.toml`). Where a dependency offers a disjunctive dual or triple license (for example `MIT OR Apache-2.0`, `Apache-2.0 OR BSL-1.0`, or `MIT OR Apache-2.0 OR LGPL-2.1-or-later`), Tuned Chaos LLC elects the permissive **MIT** or **Apache-2.0** license option.
 
 ## 1. Bundled C Libraries
 

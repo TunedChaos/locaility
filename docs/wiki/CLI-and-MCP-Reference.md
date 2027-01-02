@@ -1,4 +1,4 @@
-One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles [gateway/](https://github.com/TunedChaos/locaility/tree/main/gateway) with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). The [bin/](https://github.com/TunedChaos/locaility/tree/main/bin) entries in a checkout are thin POSIX wrappers. Run any command with `--help` for its authoritative flag list.
+One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles the workspace with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). Multi-call `argv[0]` routing lives in [gateway/src/cli_entry.rs](https://github.com/TunedChaos/locaility/blob/main/gateway/src/cli_entry.rs). Run any command with `--help` for its authoritative flag list.
 
 ## The seven entry points
 
@@ -17,7 +17,7 @@ One standalone Rust binary, seven command names. Install a signed prebuilt relea
 ## locaility
 
 ```sh
-locaility --version          # installed version (and checkout VERSION when run via bin/locaility)
+locaility --version          # installed version and embedded repository VERSION
 locaility version --json     # binary version plus frozen interface contract versions
 locaility version --licenses # project dual license, active model attributions, and disclaimers
 locaility credits [--json|--active|--disclaimer|--third-party]  # attributions, active model/harness licenses, and compiled third-party notices

@@ -276,6 +276,60 @@ pub fn estimate_tier_load_s(
     }
 }
 
+/// Estimate per-hop LAN tensor round-trip latency in milliseconds from link speed.
+pub fn hop_ms_from_link_mbps(link_mbps: u64) -> f64 {
+    if link_mbps >= 25_000 {
+        0.25
+    } else if link_mbps >= 10_000 {
+        0.65
+    } else if link_mbps >= 2_500 {
+        2.10
+    } else if link_mbps >= 1_000 {
+        4.80
+    } else {
+        9.50
+    }
+}
+
+/// Physics-based cold-start `(tok_s, ttft_s, t_swap_s)` prior for cross-node sharded arms.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_sharded_prior_tok_s_and_swap(
+    spec: &ModelSpec,
+    hw: Option<&HardwareInfo>,
+    runtime: &str,
+    shard_count: usize,
+    link_mbps: u64,
+    warm_cache: bool,
+    evict_first: bool,
+) -> (f64, f64, f64) {
+    let (_, total_gib) = active_weight_gib(spec);
+    let (gpu_tok_s, gpu_ttft_s) =
+        estimate_physics_prior_tok_s(ExecutionMode::Gpu, spec, hw, runtime);
+    let count = shard_count.max(1);
+    let hops = count.saturating_sub(1) as f64;
+    let hop_s = hop_ms_from_link_mbps(link_mbps) / 1000.0;
+    let sec_per_tok = (1.0 / gpu_tok_s.max(0.5)) + hops * hop_s;
+    let tok_s = (1.0 / sec_per_tok.max(1e-4)).clamp(0.5, 240.0);
+    let ttft_s = (gpu_ttft_s + hops * hop_s * 6.0).clamp(0.30, 30.0);
+
+    let remote_share = if count <= 1 {
+        0.0
+    } else {
+        hops / (count as f64)
+    };
+    let remote_gib = total_gib * remote_share;
+    let net_gib_s = ((link_mbps.max(100) as f64) / 8000.0) * 0.75;
+    let upload_s = if warm_cache {
+        remote_gib * 0.45
+    } else {
+        remote_gib / net_gib_s.max(0.01)
+    };
+    let local_load_s = (total_gib - remote_gib) * 0.55;
+    let evict_s = if evict_first { total_gib * 0.40 } else { 0.0 };
+    let t_swap_s = (upload_s + local_load_s + evict_s).clamp(0.5, 600.0);
+    (tok_s, ttft_s, t_swap_s)
+}
+
 /// True when an arm's estimated `t_swap_s + t_run_s` breaches the active SLA cap.
 pub fn exceeds_urgency_sla(
     urgency: RequestUrgency,
