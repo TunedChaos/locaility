@@ -502,6 +502,7 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             Err(e) => (127, String::new(), format!("spawn error: {e}")),
         };
 
+        let mut used_bridge_id = String::new();
         if code == 0 {
             let verify_out = run_closed_loop_if_applicable(
                 state_dir,
@@ -523,7 +524,15 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
             if !verify_out.final_passed {
                 code = 1;
             }
+            if let Some(bid) = verify_out.bridge_id {
+                used_bridge_id = bid;
+            }
             bridge_verification = verify_out.rounds;
+        }
+        if used_bridge_id.is_empty() {
+            if let Some(first_hint) = facet_analysis.bridge_hints.first() {
+                used_bridge_id = first_hint.clone();
+            }
         }
         let dur_ms = started.elapsed().as_millis() as u64;
 
@@ -549,6 +558,25 @@ pub fn run_harness(state_dir: &Path, opts: &RunHarnessOpts) -> Result<RunHarness
                 wh_opt,
                 parsed_cfg.router.ewma_alpha,
             );
+            if facet_analysis.primary_facet.as_str() != "general" {
+                let _ = crate::scorecard::joint_arm_store::record_joint_arm_lineage_outcome(
+                    &conn,
+                    &node,
+                    node_fp,
+                    &model,
+                    &entry.id,
+                    &used_bridge_id,
+                    Some(facet_analysis.primary_facet.as_str()),
+                    target_tier,
+                    code == 0,
+                    code != 0,
+                    Some(dur_ms as f64),
+                    None,
+                    wh_opt,
+                    parsed_cfg.router.ewma_alpha,
+                );
+            }
+            crate::scorecard::cache::invalidate_state_dir(state_dir);
         }
 
         chosen_h = entry.id.clone();

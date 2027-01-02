@@ -450,6 +450,12 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
         let (files_changed, lines_added, lines_deleted) = measure_diff_churn(&wt_path);
 
         if opts.record_priors {
+            let fa = crate::facets::extract::extract_prompt_facets(&prompt, None, None);
+            let used_bridge = bridge_verification
+                .last()
+                .map(|r| r.bridge_id.as_str())
+                .or_else(|| fa.bridge_hints.first().map(String::as_str))
+                .unwrap_or("");
             if let Ok(conn) = open_readwrite(state_dir) {
                 let dev = slots
                     .iter()
@@ -468,6 +474,25 @@ pub fn run_test_drive(state_dir: &Path, opts: &TestDriveOpts) -> Result<TestDriv
                     wh_opt,
                     parsed_cfg.router.ewma_alpha,
                 );
+                if fa.primary_facet.as_str() != "general" {
+                    let _ = crate::scorecard::joint_arm_store::record_joint_arm_lineage_outcome(
+                        &conn,
+                        "local",
+                        &hw_fp,
+                        &model,
+                        &entry.id,
+                        used_bridge,
+                        Some(fa.primary_facet.as_str()),
+                        target_tier,
+                        verify_passed,
+                        !verify_passed,
+                        Some(dur_ms as f64),
+                        None,
+                        wh_opt,
+                        parsed_cfg.router.ewma_alpha,
+                    );
+                }
+                crate::scorecard::cache::invalidate_state_dir(state_dir);
             }
         }
 

@@ -12,10 +12,13 @@ pub mod facet_store;
 pub mod feedback;
 pub mod fingerprint;
 pub mod harness_store;
+pub mod joint_arm_store;
 pub mod store;
 pub mod view;
 pub mod view_facets;
 
+#[cfg(test)]
+mod joint_arm_tests;
 #[cfg(test)]
 mod tests;
 

@@ -143,8 +143,6 @@ pub(crate) async fn run_translated_chat(
     stream: bool,
     mut translator: ReplyTranslator,
 ) -> Response {
-    // Secret guard runs before hint hashing, model resolution, or slot acquire,
-    // so blocked or redacted bodies never reach a backend or affinity hash.
     let secrets_redacted = match proxy::apply_secret_guard(state, &mut chat_body) {
         Ok(count) => count,
         Err(resp) => return resp,
@@ -157,6 +155,7 @@ pub(crate) async fn run_translated_chat(
     let mut model = target.model;
     let profile_report =
         crate::profiles::apply::apply_for_state(state, headers, endpoint, &model, &mut chat_body);
+    let passive_joint = proxy::extract_passive_joint(headers, &chat_body);
     let mut record = proxy::init_usage_record(headers, &chat_body, &model, endpoint, stream);
     if record.reason.is_none() {
         record.reason = target.routing_source.map(|s| s.as_str().to_string());
@@ -300,7 +299,10 @@ pub(crate) async fn run_translated_chat(
             state.lb.record_error(&dispatch.slot_name, &model);
         }
         let task_id = record.task_id.clone();
-        state.usage.append_record(record).await;
+        state
+        .usage
+        .append_record_with_joint(record, passive_joint)
+        .await;
         if let Some(id) = live_req_id {
             state.live.remove_slot_if(&dispatch.slot_name, Some(id));
         }
@@ -344,9 +346,8 @@ pub(crate) async fn run_translated_chat(
         )
         .with_task_events(request_id.clone(), callback_url)
         .with_queue_guard(handed_queue)
-        .with_max_rounds(profile_report.max_rounds);
-        // Live view (issue #17): tap the backend SSE payloads (pre-translation,
-        // so the deltas are plain OpenAI chunks) as they are consumed.
+        .with_max_rounds(profile_report.max_rounds)
+        .with_passive_joint(passive_joint);
         let live = proxy::live_enabled(state).then(|| state.live.clone());
         // Issue #2: the stream wrapper needs the failover state (scheduler,
         // node health, config) after the handler returns, so it owns a clone.
@@ -551,7 +552,10 @@ pub(crate) async fn run_translated_chat(
         callback_url.as_deref(),
         record.status.is_some_and(|s| s >= 400),
     );
-    state.usage.append_record(record).await;
+    state
+        .usage
+        .append_record_with_joint(record, passive_joint)
+        .await;
     // Live view (issue #17): finalize before releasing the slot.
     proxy::finish_live_request(state, &dispatch, &payload, live_req_id);
     in_flight.finish_queue_tracking(status.as_u16() < 400);

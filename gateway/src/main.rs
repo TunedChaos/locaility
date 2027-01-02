@@ -138,6 +138,7 @@ mod runtime;
 mod safe_json;
 mod sanitize;
 mod sched_admin;
+mod sched_load_guard;
 mod sched_nodes;
 mod scheduler;
 mod schema;

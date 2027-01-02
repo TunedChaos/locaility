@@ -193,6 +193,15 @@ pub(crate) fn estimate_media_output_units(
 /// Passive hook invoked whenever a `UsageRecord` finishes in `usage.rs`.
 /// Never panics or fails the request log path.
 pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &UsageRecord) {
+    on_local_usage_recorded_with_joint(conn, state_dir, record, None);
+}
+
+pub fn on_local_usage_recorded_with_joint(
+    conn: &Connection,
+    state_dir: &Path,
+    record: &UsageRecord,
+    passive_joint: Option<&(String, String)>,
+) {
     if record.kind == "skip" {
         return;
     }
@@ -242,6 +251,15 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         estimate_measured_wh(conn, &node_id, record.latency_ms)
     };
     let ok = record.outcome.as_deref().is_none_or(|o| o == "ok");
+    let passive_harness_bridge = passive_joint
+        .filter(|(b, f)| !b.trim().is_empty() && !f.trim().is_empty())
+        .and_then(|(b, f)| {
+            let hid = record
+                .agent
+                .as_deref()
+                .and_then(|a| super::joint_arm_store::resolve_canonical_harness_id(state_dir, a))?;
+            Some((hid, b.as_str(), f.as_str()))
+        });
 
     if !ok {
         if !skip_base_scorecard {
@@ -272,6 +290,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
             measured_wh,
             &cfg.router,
         );
+        if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+            let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+                conn,
+                &key.node_id,
+                &key.hardware_fingerprint,
+                &key.model_id,
+                hid,
+                bid,
+                Some(fstr),
+                tier,
+                false,
+                false,
+                latency_ms,
+                tok_s,
+                measured_wh,
+                cfg.router.ewma_alpha,
+            );
+        }
         super::cache::invalidate_state_dir(state_dir);
         return;
     }
@@ -281,6 +317,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
     if is_retry {
         if !skip_base_scorecard {
             record_petition_or_retry(conn, &key, latency_ms, tok_s, measured_wh, &cfg);
+        }
+        if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+            let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+                conn,
+                &key.node_id,
+                &key.hardware_fingerprint,
+                &key.model_id,
+                hid,
+                bid,
+                Some(fstr),
+                tier,
+                false,
+                false,
+                latency_ms,
+                tok_s,
+                measured_wh,
+                cfg.router.ewma_alpha,
+            );
         }
         super::cache::invalidate_state_dir(state_dir);
         return;
@@ -314,6 +368,24 @@ pub fn on_local_usage_recorded(conn: &Connection, state_dir: &Path, record: &Usa
         measured_wh,
         &cfg.router,
     );
+    if let Some((ref hid, bid, fstr)) = passive_harness_bridge {
+        let _ = super::joint_arm_store::record_joint_arm_lineage_outcome(
+            conn,
+            &key.node_id,
+            &key.hardware_fingerprint,
+            &key.model_id,
+            hid,
+            bid,
+            Some(fstr),
+            tier,
+            true,
+            false,
+            latency_ms,
+            tok_s,
+            measured_wh,
+            cfg.router.ewma_alpha,
+        );
+    }
     super::cache::invalidate_state_dir(state_dir);
 }
 

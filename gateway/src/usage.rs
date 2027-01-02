@@ -263,9 +263,15 @@ impl UsageDb {
     /// effort_events row (see `record_successful_local`). Skips, failures and
     /// embeddings insert plainly, like `append`.
     pub async fn append_record(&self, record: UsageRecord) -> bool {
+        self.append_record_with_joint(record, None).await
+    }
+
+    pub async fn append_record_with_joint(
+        &self,
+        record: UsageRecord,
+        passive_joint: Option<(String, String)>,
+    ) -> bool {
         if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
-            // preferences.usage_log is off: skip the write, but report success
-            // so callers do not treat it as a storage failure.
             return true;
         }
         let conn = self.conn.clone();
@@ -275,7 +281,12 @@ impl UsageDb {
             let mut record = record;
             let ok = record_successful_local(&conn, &mut record);
             if ok {
-                crate::scorecard::feedback::on_local_usage_recorded(&conn, &state_dir, &record);
+                crate::scorecard::feedback::on_local_usage_recorded_with_joint(
+                    &conn,
+                    &state_dir,
+                    &record,
+                    passive_joint.as_ref(),
+                );
             }
             ok
         })
@@ -285,15 +296,26 @@ impl UsageDb {
 
     /// Synchronous `append_record` for paths that cannot await.
     pub fn append_record_sync(&self, record: &mut UsageRecord) -> bool {
+        self.append_record_sync_with_joint(record, None)
+    }
+
+    pub fn append_record_sync_with_joint(
+        &self,
+        record: &mut UsageRecord,
+        passive_joint: Option<&(String, String)>,
+    ) -> bool {
         if !crate::setup::enforce::usage_log_enabled(&self.state_dir) {
-            // preferences.usage_log is off: skip the write, but report success
-            // so callers do not treat it as a storage failure.
             return true;
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let ok = record_successful_local(&conn, record);
         if ok {
-            crate::scorecard::feedback::on_local_usage_recorded(&conn, &self.state_dir, record);
+            crate::scorecard::feedback::on_local_usage_recorded_with_joint(
+                &conn,
+                &self.state_dir,
+                record,
+                passive_joint,
+            );
         }
         ok
     }
