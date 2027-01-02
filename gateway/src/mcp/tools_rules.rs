@@ -11,6 +11,7 @@ use super::tools::{tool_err, tool_ok};
 use crate::cli_kit;
 use crate::harness::mcp_clients::{run_mcp_client_action, McpClientPlatform};
 use crate::hooks::install::{run_platform_action, HookPlatform};
+use crate::hooks::subagent_profiles::{run_subagent_profiles_action, SubagentProfilePlatform};
 use crate::runtime;
 
 pub fn definitions() -> Value {
@@ -45,7 +46,7 @@ pub fn definitions() -> Value {
                     },
                     "platform": {
                         "type": "string",
-                        "description": "Optional platform id (rules/mcp actions) or hook platform: claude, antigravity, cursor, gemini, generic."
+                        "description": "Optional platform id (rules/mcp actions) or hook platform: claude, antigravity, cursor, gemini, opencode, generic, git."
                     },
                     "project": {
                         "type": "string",
@@ -251,32 +252,76 @@ fn hooks_action(
             Err(e) => tool_err(e),
         };
     }
-    let selected: Vec<HookPlatform> = match platform {
-        Some(raw) => match HookPlatform::parse(raw) {
-            Some(p) => vec![p],
-            None => {
-                return tool_err(format!(
-                "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|generic|git)"
-            ))
+    let (selected, selected_profiles): (Vec<HookPlatform>, Vec<SubagentProfilePlatform>) =
+        match platform {
+            Some(raw) if raw.trim().eq_ignore_ascii_case("opencode") => {
+                (Vec::new(), vec![SubagentProfilePlatform::Opencode])
             }
-        },
-        None => HookPlatform::all()
-            .iter()
-            .copied()
-            .filter(|p| p.is_detected())
-            .collect(),
-    };
+            Some(raw) => match HookPlatform::parse(raw) {
+                Some(p) => (
+                    vec![p],
+                    SubagentProfilePlatform::parse(raw).into_iter().collect(),
+                ),
+                None => {
+                    return tool_err(format!(
+                    "unknown hook platform '{raw}' (expected claude|antigravity|cursor|gemini|opencode|generic|git)"
+                ))
+                }
+            },
+            None => (
+                HookPlatform::all()
+                    .iter()
+                    .copied()
+                    .filter(|p| p.is_detected())
+                    .collect(),
+                SubagentProfilePlatform::all()
+                    .iter()
+                    .copied()
+                    .filter(|p| p.is_detected(None))
+                    .collect(),
+            ),
+        };
     let mut results = Vec::new();
     let mut ok = true;
     for p in selected {
         let target = p.target_for(project);
         match run_platform_action(p, &target, act, dry_run) {
-            Ok(res) => results.push(res),
+            Ok(res) => {
+                if act == "check" && res["status"].as_str() != Some("ok") {
+                    ok = false;
+                }
+                results.push(res);
+            }
             Err(e) => {
                 ok = false;
                 results.push(json!({
                     "platform": p.id(),
                     "path": target.display().to_string(),
+                    "status": "error",
+                    "error": e,
+                }));
+            }
+        }
+    }
+    for sp in selected_profiles {
+        let agents_dir = sp.agents_dir(project, None);
+        match run_subagent_profiles_action(sp, &agents_dir, act, dry_run) {
+            Ok(items) => {
+                for item in items {
+                    if act == "check"
+                        && !matches!(item["status"].as_str(), Some("ok" | "preserved_user_file"))
+                    {
+                        ok = false;
+                    }
+                    results.push(item);
+                }
+            }
+            Err(e) => {
+                ok = false;
+                results.push(json!({
+                    "kind": "subagent_profile",
+                    "platform": sp.id(),
+                    "path": agents_dir.display().to_string(),
                     "status": "error",
                     "error": e,
                 }));

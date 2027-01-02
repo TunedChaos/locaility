@@ -325,6 +325,19 @@ export interface NodesPayload {
 	nodes: WorkerNodeEntry[];
 }
 
+export interface ActorUsageSlice {
+	local_requests: number;
+	skipped: number;
+	local_ratio: number;
+	prompt_tokens: number;
+	completion_tokens: number;
+}
+
+export interface ActorUsageBreakdown {
+	parent: ActorUsageSlice;
+	subagent: ActorUsageSlice;
+}
+
 export interface UsagePayload {
 	local_requests: number;
 	skipped: number;
@@ -355,6 +368,7 @@ export interface UsagePayload {
 	escalation_tokens_out?: number;
 	loop_aborted?: number;
 	loop_aborted_by_model?: Record<string, number>;
+	actor_breakdown?: ActorUsageBreakdown;
 }
 
 export interface LiveSlotEntry {
