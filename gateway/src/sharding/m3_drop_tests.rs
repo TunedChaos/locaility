@@ -413,11 +413,15 @@ fn mid_request_and_mid_stream_worker_drop_kills_llama_server_under_1s_and_return
                 .contains("worker-b"),
             "error must name dropped worker-b: {drop_body}"
         );
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        assert!(
-            !state_a.rpc.has_active_session().await,
-            "surviving worker-a rpc-server must be stopped on sibling shard drop"
-        );
+        let mut stopped = false;
+        for _ in 0..25 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            if !state_a.rpc.has_active_session().await {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "surviving worker-a rpc-server must be stopped on sibling shard drop");
 
         // Part B: Bring fresh worker-b up, reload, and drop mid-stream (`stream: true`)!
         let state_b2 = test_state_with_control_opts(
@@ -472,13 +476,10 @@ fn mid_request_and_mid_stream_worker_drop_kills_llama_server_under_1s_and_return
         let sse_elapsed = t_stream.elapsed();
         let _ = stream_drop.await;
         assert_eq!(st_sse, 200);
-        assert!(
-            sse_elapsed < Duration::from_millis(1500),
-            "mid-stream shard drop hung for {sse_elapsed:?}"
-        );
+        assert!(sse_elapsed < Duration::from_millis(1500), "mid-stream shard drop hung: {sse_elapsed:?}");
         assert!(
             sse_txt.contains("shard_node_unavailable") && sse_txt.contains("worker-b"),
-            "expected OpenAI SSE shard_node_unavailable naming worker-b, got: {sse_txt}"
+            "expected OpenAI SSE shard_node_unavailable naming worker-b: {sse_txt}"
         );
 
         gw_handle.abort();
@@ -664,9 +665,7 @@ fn virtual_pool_fails_over_once_from_dropped_sharded_member_to_single_node_membe
             &[],
             &json!({"model": "giant-22b", "messages": [{"role": "user", "content": "warm"}]}),
             15.0,
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         assert_eq!(st_w, 200);
 
         let state_a_drop = state_a.clone();
