@@ -12,7 +12,7 @@ When reviewing pull requests or generating CodeQL Copilot Autofix patches in `Tu
    - Zero telemetry during inference or normal CLI/MCP execution.
    - Never store cloud API keys in the repository or in gateway `config.json`.
    - Preserve DNS-rebinding (`Host` allowlist), CSRF (`Origin` / `Sec-Fetch-Site` / JSON `Content-Type`), and node bearer + HMAC-SHA256 replay-protected auth checks before touching filesystem or process state.
-   - Keep remote profile validation (`gateway/src/profiles/{sync,sanitize,sanitize_schema,attestation}.rs`) fail-closed and synchronized with `TunedChaos/locaility-profiles` (forbid `extra_body`, raw `notes`, and `policy: "enforce"`; enforce size/count bounds and TLS 1.2+).
+   - Keep remote profile validation (`crates/locaility-domain/src/profiles/{sync,sanitize,sanitize_schema,attestation}.rs`) fail-closed and synchronized with `TunedChaos/locaility-profiles` (forbid `extra_body`, raw `notes`, and `policy: "enforce"`; enforce size/count bounds and TLS 1.2+).
 3. **GitHub Actions supply-chain rules:**
    - Pin every `uses:` reference in `.github/workflows/*.yml` to a full 40-character commit SHA with a version comment.
    - Never interpolate untrusted `${{ github.event... }}` expressions directly inside `run:` shell scripts; pass values via `env:`.

@@ -32,7 +32,7 @@ When one machine has 2, 3, 4, or 8 GPUs (homogeneous or mixed):
 
 ## 3. Load Distribution Across GPUs and Nodes
 
-The Rust gateway scheduler (`gateway/src/scheduler.rs`) applies these rules:
+The Rust gateway scheduler (`crates/locaility-server/src/scheduler/scheduler.rs`) applies these rules:
 
 - **Pinning (`models.<name>.pin`)**: accepts either a single slot name or slot UUID (`"local-gpu"`, `"worker-gpu"`, or a 36-char UUID / 8+ hex prefix) or a list (`["local-gpu", "worker-gpu"]`). Entries prefixed with `node:` (for example `"node:workstation"` or `"node:<worker_uuid>"`) match any slot on that node, `device:` entries (`"device:gpu"`, `"device:cpu"`) match the slot's effective device tier, and `tag:` entries (for example `"tag:fast"`) match any slot whose node carries that tag in its `nodes.<name>.tags` list. List entries are OR-ed: a slot accepts the model when any pin matches. Coordinator slot names must be unique across `slots[]`, and default names (`local-gpu`, `local-cpu`, `worker-gpu`, `worker-<node>-gpu`) always sort `local-*` first and `worker-*` second across APIs, UI, and equal-score routing ties.
 - **Capacity-normalized weighted least-load**: when `gateway.load_balancing.mode` is `"weighted"`, or during adaptive cold-start before every competing ready replica has at least `min_samples` completions (default `3`), the scheduler ranks free ready slots by `slot.in_flight / (slot.max_concurrency * node_weight)` (normalized by each slot's concurrency cap and node weight, with ties broken by node `priority`, raw `in_flight`, and slot order). Node-level placement (`replica_policy`) and `GET /admin/nodes` (`load_ratio`) use the same capacity-normalized ratio `sum(in_flight) / (sum(max_concurrency) * node_weight)`. Single-slot deployments take a zero-overhead `single-slot` fast path.
@@ -184,7 +184,7 @@ Authentication failures return a clear JSON error (`{"error": {"message": "...",
 
 ### Step C (optional): let discovery find the nodes for you
 
-Hard-coding machine names in `config.json` works, but for larger pools it is easier to keep the node list in a separate source the coordinator reads at startup, on demand, or on a refresh interval (implemented in `gateway/src/node_discovery.rs`).
+Hard-coding machine names in `config.json` works, but for larger pools it is easier to keep the node list in a separate source the coordinator reads at startup, on demand, or on a refresh interval (implemented in `crates/locaility-server/src/node/node_discovery.rs`).
 
 Add a `discovery` block to the coordinator's `config.json`:
 
@@ -546,16 +546,16 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 ```
 
 The Rust unit and integration test suites cover:
-- Multi-GPU planning (2x, 3x `1`/`2-mixed`/`3`, 4x, 8x, and heterogeneous GPUs), `CUDA_VISIBLE_DEVICES`/`HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`/`GGML_VK_VISIBLE_DEVICES` isolation, and vLLM/SGLang/llama.cpp distributed CLI flags (`gateway/src/planner.rs`, `gateway/src/runtime/`).
-- Node authentication (`gateway/src/node_auth.rs`): token parsing, multi-token rotation and revocation, worker identity checks, and HTTP 401 enforcement.
-- Transport security (`gateway/src/node_transport.rs`): SHA-256/HMAC RFC 4231 test vectors, canonical request signing/verification, nonce replay cache bounds, key rotation, and URL transport validation.
-- Node health and mid-request failover (`gateway/src/node_health.rs`, `gateway/src/node_failover.rs`, `gateway/src/node_health_tests.rs`): probe-driven down and recovery, `node_unavailable` fast-fail, pre-header failover with `X-LOCAILITY-Failover`, and mid-stream dropout SSE error handling.
-- Node discovery, routing metadata, and node-view payloads (`gateway/src/node_discovery.rs`, `gateway/src/node_discovery_tests.rs`, `gateway/src/node_view.rs`, `gateway/src/node_view_tests.rs`, `gateway/src/sched_nodes.rs`, `gateway/src/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
-- Black-box HTTP, WebSocket, security, and standalone CLI suites (`gateway/tests/gateway_http.rs`, `gateway/tests/http_security.rs`, `gateway/tests/events_and_history.rs`, `gateway/tests/cli_and_version.rs`).
+- Multi-GPU planning (2x, 3x `1`/`2-mixed`/`3`, 4x, 8x, and heterogeneous GPUs), `CUDA_VISIBLE_DEVICES`/`HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`/`GGML_VK_VISIBLE_DEVICES` isolation, and vLLM/SGLang/llama.cpp distributed CLI flags (`crates/locaility-domain/src/config/planner.rs`, `crates/locaility-server/src/runtime/`).
+- Node authentication (`crates/locaility-core/src/crypto/node_auth.rs`): token parsing, multi-token rotation and revocation, worker identity checks, and HTTP 401 enforcement.
+- Transport security (`crates/locaility-core/src/crypto/node_transport.rs`): SHA-256/HMAC RFC 4231 test vectors, canonical request signing/verification, nonce replay cache bounds, key rotation, and URL transport validation.
+- Node health and mid-request failover (`crates/locaility-server/src/node/node_health.rs`, `crates/locaility-server/src/node/node_failover.rs`, `crates/locaility-server/src/node/node_health_tests.rs`): probe-driven down and recovery, `node_unavailable` fast-fail, pre-header failover with `X-LOCAILITY-Failover`, and mid-stream dropout SSE error handling.
+- Node discovery, routing metadata, and node-view payloads (`crates/locaility-server/src/node/node_discovery.rs`, `crates/locaility-server/src/node/node_discovery_tests.rs`, `crates/locaility-server/src/node/node_view.rs`, `crates/locaility-server/src/node/node_view_tests.rs`, `crates/locaility-server/src/scheduler/sched_nodes.rs`, `crates/locaility-server/src/scheduler/sched_nodes_tests.rs`): file/env discovery, static-wins collision merging, weighted least-load dispatch, `tag:`/`node:` pin matching, and `spread`/`pack`/`prefer_local` replica placement.
+- Black-box HTTP, WebSocket, security, and standalone CLI suites (`crates/locaility-cli/tests/gateway_http.rs`, `crates/locaility-cli/tests/http_security.rs`, `crates/locaility-cli/tests/events_and_history.rs`, `crates/locaility-cli/tests/cli_and_version.rs`).
 
-### Tier 2: Local & Networked Multi-Host Integration Suite (`gateway/tests/distributed_fleet.rs`)
+### Tier 2: Local & Networked Multi-Host Integration Suite (`crates/locaility-cli/tests/distributed_fleet.rs`)
 
-The pure-Rust distributed integration test target (`gateway/tests/distributed_fleet.rs`) runs CI-safe static/file-discovery metadata and dead-peer failover tests automatically on every `cargo test`, and includes two live hardware/LAN tests that skip cleanly whenever their local model or remote node environment variables are unset:
+The pure-Rust distributed integration test target (`crates/locaility-cli/tests/distributed_fleet.rs`) runs CI-safe static/file-discovery metadata and dead-peer failover tests automatically on every `cargo test`, and includes two live hardware/LAN tests that skip cleanly whenever their local model or remote node environment variables are unset:
 
 - **Single-machine loopback GGUF test (`distributed_local_loopback_gguf_scaleout`):** set `LOCAILITY_DIST_TEST_MODEL=/path/to/small.gguf` and run `cargo test --test distributed_fleet -- --nocapture` to spawn two local `locaility-node` processes (`gpu-node` and `cpu-node`) plus an isolated coordinator on ephemeral loopback ports and verify live `llama.cpp` scale-out across both slots.
 - **Multi-host networked test (`distributed_network_multi_host_failover`):** set `LOCAILITY_TEST_NODES` to two or more running `locaility-node` instances on separate machines (zero committed config or hardcoded network addresses). It verifies:

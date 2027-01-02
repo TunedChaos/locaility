@@ -13,7 +13,7 @@ Licensed under the Apache License, Version 2.0. See `LICENSE-DOCS`.
 LocAIlity versions six public interfaces independently. Their normative
 machine-readable inventory lives in
 [`docs/interface-contract.json`](interface-contract.json) and is enforced in
-CI by `cargo xtask check-interface-freeze` and `gateway/tests/interface_freeze.rs`.
+CI by `cargo xtask check-interface-freeze` and `crates/locaility-cli/tests/interface_freeze.rs`.
 
 | Contract | Key | Current Version | Scope |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@ CI by `cargo xtask check-interface-freeze` and `gateway/tests/interface_freeze.r
    subcommands, and new MCP tools may ship in patch or minor releases after
    updating `docs/interface-contract.json`.
 2. **Breaking changes require three coordinated updates in the same PR:**
-   - Bump the corresponding contract version constant in `gateway/src/schema.rs`.
+   - Bump the corresponding contract version constant in `crates/locaility-core/src/config/schema.rs`.
    - Update `docs/interface-contract.json` to reflect the new contract.
    - Add an explicit upgrade section and rollback notes in `docs/migrations.md`.
 3. **Fail-closed forward protection.** Every binary rejects configs and SQLite

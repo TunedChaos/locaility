@@ -622,87 +622,10 @@ pub fn record_successful_local(conn: &Connection, record: &mut UsageRecord) -> b
     true
 }
 
-/// Insert or update the effort_events row of a task after one of its rounds
-/// finished. Rounds is the request count in the task, tokens the task's
-/// prompt+completion total, wall_ms the single request's latency on the first
-/// round and first-to-last request time afterwards, agent the task's agent.
-fn upsert_effort(conn: &Connection, task_id: &str, rounds: i64) {
-    let existing: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM effort_events WHERE task_id = ?1 ORDER BY id LIMIT 1",
-            params![task_id],
-            |row| row.get(0),
-        )
-        .ok();
-    let agent: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT agent FROM usage WHERE task_id = ?1 AND {} ORDER BY id DESC LIMIT 1",
-                OK_LOCAL
-            ),
-            params![task_id],
-            |row| row.get(0),
-        )
-        .ok();
-    let tokens: i64 = conn
-        .query_row(
-            &format!(
-                "SELECT COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
-                 FROM usage WHERE task_id = ?1 AND {}",
-                OK_LOCAL
-            ),
-            params![task_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    let wall_ms: i64 = if rounds <= 1 {
-        conn.query_row(
-            &format!(
-                "SELECT COALESCE(latency_ms, 0) FROM usage WHERE task_id = ?1 AND {} \
-                 ORDER BY id DESC LIMIT 1",
-                OK_LOCAL
-            ),
-            params![task_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
-    } else {
-        // First round's start to now, in milliseconds.
-        conn.query_row(
-            &format!(
-                "SELECT COALESCE((strftime('%s', 'now') - strftime('%s', MIN(ts))) * 1000, 0) \
-                 FROM usage WHERE task_id = ?1 AND {}",
-                OK_LOCAL
-            ),
-            params![task_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0)
-    };
-    let clean_first_pass = i64::from(rounds == 1);
-    let ts = clock::utc_now_iso();
-    match existing {
-        Some(id) => {
-            let _ = conn.execute(
-                "UPDATE effort_events SET ts = ?1, agent = ?2, rounds = ?3, clean_first_pass = ?4, \
-                 tokens = ?5, wall_ms = ?6 WHERE id = ?7",
-                params![ts, agent, rounds, clean_first_pass, tokens, wall_ms, id],
-            );
-        }
-        None => {
-            let _ = conn.execute(
-                "INSERT INTO effort_events (ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms],
-            );
-        }
-    }
-}
-
 #[path = "usage_bench.rs"]
 pub mod bench;
-use bench::retry_baseline_usage_id;
 pub use bench::{is_benchmark_traffic, BENCHMARK_SQL};
+use bench::{retry_baseline_usage_id, upsert_effort};
 
 #[path = "usage_roi.rs"]
 mod roi;

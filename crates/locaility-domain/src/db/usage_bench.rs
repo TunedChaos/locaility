@@ -118,3 +118,74 @@ pub fn reset_retry_counters_once(conn: &Connection) -> Result<(), String> {
         }
     }
 }
+
+/// Insert or update the `effort_events` row of a task after one of its rounds
+/// finished.
+pub(super) fn upsert_effort(conn: &Connection, task_id: &str, rounds: i64) {
+    let ok_local = super::OK_LOCAL;
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM effort_events WHERE task_id = ?1 ORDER BY id LIMIT 1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .ok();
+    let agent: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT agent FROM usage WHERE task_id = ?1 AND {ok_local} ORDER BY id DESC LIMIT 1"
+            ),
+            params![task_id],
+            |row| row.get(0),
+        )
+        .ok();
+    let tokens: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0) \
+                 FROM usage WHERE task_id = ?1 AND {ok_local}"
+            ),
+            params![task_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let wall_ms: i64 = if rounds <= 1 {
+        conn.query_row(
+            &format!(
+                "SELECT COALESCE(latency_ms, 0) FROM usage WHERE task_id = ?1 AND {ok_local} \
+                 ORDER BY id DESC LIMIT 1"
+            ),
+            params![task_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    } else {
+        conn.query_row(
+            &format!(
+                "SELECT COALESCE((strftime('%s', 'now') - strftime('%s', MIN(ts))) * 1000, 0) \
+                 FROM usage WHERE task_id = ?1 AND {ok_local}"
+            ),
+            params![task_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(0)
+    };
+    let clean_first_pass = i64::from(rounds == 1);
+    let ts = crate::clock::utc_now_iso();
+    match existing {
+        Some(id) => {
+            let _ = conn.execute(
+                "UPDATE effort_events SET ts = ?1, agent = ?2, rounds = ?3, clean_first_pass = ?4, \
+                 tokens = ?5, wall_ms = ?6 WHERE id = ?7",
+                params![ts, agent, rounds, clean_first_pass, tokens, wall_ms, id],
+            );
+        }
+        None => {
+            let _ = conn.execute(
+                "INSERT INTO effort_events (ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![ts, task_id, agent, rounds, clean_first_pass, tokens, wall_ms],
+            );
+        }
+    }
+}

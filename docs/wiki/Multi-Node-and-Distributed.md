@@ -12,7 +12,7 @@ Full architecture, security model, and hardware verification playbook: [docs/dis
 
 ## 1. Same-machine multi-GPU isolation
 
-Each slot sets explicit GPU visibility variables when its process spawns (`slot_gpu_env()` and `llamacpp_gpu_env()` in `gateway/src/runtime/builders.rs`, plus `llamacpp_cpu_env()` to keep dedicated CPU slots off GPUs):
+Each slot sets explicit GPU visibility variables when its process spawns (`slot_gpu_env()` and `llamacpp_gpu_env()` in `crates/locaility-server/src/runtime/builders.rs`, plus `llamacpp_cpu_env()` to keep dedicated CPU slots off GPUs):
 
 - NVIDIA: `CUDA_VISIBLE_DEVICES` (integer indices such as `0,1`, or `GPU-...` UUIDs)
 - AMD ROCm: `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`
