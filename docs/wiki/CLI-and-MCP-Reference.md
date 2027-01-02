@@ -1,4 +1,4 @@
-One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles the workspace with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). Multi-call `argv[0]` routing lives in [gateway/src/cli_entry.rs](https://github.com/TunedChaos/locaility/blob/main/gateway/src/cli_entry.rs). Run any command with `--help` for its authoritative flag list.
+One standalone Rust binary, seven command names. Install a signed prebuilt release via `scripts/install.sh`, `scripts/install.ps1`, or Homebrew, or build from source with `locaility install --from-source` (which compiles the workspace with cargo, health-checks `/health`, then links every name below into your bin directory; Windows uses a symlink, NTFS hardlink, or `.cmd` shim depending on privileges). Multi-call `argv[0]` routing lives in [gateway/src/cli/cli_entry.rs](https://github.com/TunedChaos/locaility/blob/main/gateway/src/cli/cli_entry.rs). Run any command with `--help` for its authoritative flag list.
 
 ## The seven entry points
 
@@ -55,6 +55,7 @@ locaility harness            # 44-harness catalog, auto-pool router, companion 3
 locaility secret             # OS-keyring-first write-only blind secrets store (list|set|delete|backends)
 locaility tui                # interactive 3-tab terminal UI across slots, models, harnesses & secrets (--once --interval --tab)
 locaility top                # alias for locaility tui
+locaility coordinator        # coordinator Ed25519 identity and opt-in _locaility._tcp.local. LAN mDNS advertisement (status|identity|advertise)
 locaility node               # distributed worker lifecycle (list|status|add|edit|remove|rotate-token|update|service)
 locaility service            # run gateway or node as a service (install|remove|restart|status --gateway|--node|--all --user|--system)
 locaility review-packet      # assemble a review packet for cloud review

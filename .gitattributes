@@ -1,3 +1,0 @@
-# .gitattributes
-# Exclude Ruby formula artifacts from repository language detection
-*.rb linguist-detectable=false

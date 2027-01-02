@@ -231,13 +231,13 @@ pub(super) async fn start_cluster(
 }
 
 pub(super) async fn get_json(base_url: &str, path: &str) -> (u16, Value) {
-    http_client::http_json("GET", &format!("{base_url}{path}"), &[], None, 30.0)
+    http_client::http_json("GET", &format!("{base_url}{path}"), &[], None, 10.0)
         .await
         .expect("GET request")
 }
 
 pub(super) async fn post_json(base_url: &str, path: &str, body: &Value) -> (u16, Value) {
-    http_client::http_json("POST", &format!("{base_url}{path}"), &[], Some(body), 30.0)
+    http_client::http_json("POST", &format!("{base_url}{path}"), &[], Some(body), 10.0)
         .await
         .expect("POST request")
 }

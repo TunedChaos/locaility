@@ -222,7 +222,7 @@ On Windows, the multi-call links (`llm-use`, `llm-ask`, `llm-find`, `locaility-m
 locaility install --layout ID --iteration-level LEVEL --resources PRESET --yes
 ```
 
-Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and `--max-send-backs N` when the user chose a send-back cap other than the default 3 (0 disables send-backs), plus `--from-source` if building from source. The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session, then run `locaility setup --json` (Step 0) to review any remaining unconfigured features.
+Add `--max-rounds N` when the user chose a cap other than 5 for the iterate level, and `--max-send-backs N` when the user chose a send-back cap other than the default 3 (0 disables send-backs), plus `--from-source` if building from source. When `networked_nodes` is `on` on a coordinator (`primary` or `both` role) and the user explicitly wants LAN coordinator discovery, pass `--advertise-coordinator --enable-lan-listener` (or run `locaility coordinator advertise on` later; coordinator LAN mDNS advertisement is off by default, initializes a `0600` Ed25519 identity under `<state_dir>/identity/coordinator.{key,pub}`, and keeps `/admin/*` and `/dashboard` loopback-only). The choice is saved in the config and reused by later `locaility rules install` and `locaility rules check` runs. Read and apply the updated rules right away in the current session, then run `locaility setup --json` (Step 0) to review any remaining unconfigured features.
 
 ## 7b. Local agent harness (ASK)
 

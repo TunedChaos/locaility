@@ -16,8 +16,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use common::{free_port, get_req, post_json, FakeBackend, GatewayProc, HttpResponse, TempDir};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -82,22 +80,6 @@ async fn wait_upcoming_len(port: u16, want: usize, limit: Duration) -> Value {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     get_req(port, "/admin/live", &[]).await.json()
-}
-
-async fn wait_node_state(port: u16, checks: &[(&str, &str)], limit: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < limit {
-        let nodes = get_req(port, "/admin/nodes", &[]).await.json();
-        let arr = nodes["nodes"].as_array().cloned().unwrap_or_default();
-        if checks
-            .iter()
-            .all(|(name, st)| arr.iter().any(|n| n["name"] == *name && n["state"] == *st))
-        {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    false
 }
 
 async fn send_raw_chat(port: u16, body: &Value, extra_headers: &str) -> TcpStream {
@@ -203,8 +185,7 @@ async fn queue_saturation_enforces_429_and_recovers_cleanly() {
     let port = gw.port;
 
     // 1. Hold slot1 with one running request.
-    let h_run =
-        tokio::spawn(async move { chat_req(port, "alpha", "sleep:1500 holder", &[]).await });
+    let h_run = tokio::spawn(async move { chat_req(port, "alpha", "sleep:500 holder", &[]).await });
     assert!(
         wait_health_eq(port, Some(1), None, Duration::from_secs(5)).await,
         "holder did not enter running state"
@@ -357,8 +338,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
     let port = gw.port;
 
     // Phase A: Deterministic FIFO drain on alpha before swapping to beta.
-    let h_a0 =
-        tokio::spawn(async move { chat_req(port, "alpha", "sleep:2500 alpha-0", &[]).await });
+    let h_a0 = tokio::spawn(async move { chat_req(port, "alpha", "sleep:250 alpha-0", &[]).await });
     assert!(wait_health_eq(port, Some(1), None, Duration::from_secs(5)).await);
 
     let mut phase_a = vec![h_a0];
@@ -373,7 +353,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
         phase_a.push(tokio::spawn(
             async move { chat_req(port, &m, &t, &[]).await },
         ));
-        let live = wait_upcoming_len(port, idx + 1, Duration::from_secs(6)).await;
+        let live = wait_upcoming_len(port, idx + 1, Duration::from_secs(4)).await;
         assert_eq!(live["upcoming"].as_array().map(Vec::len), Some(idx + 1));
     }
     for h in phase_a {
@@ -383,7 +363,7 @@ async fn rapid_model_swap_thrash_preserves_fifo_and_zero_deadlocks() {
 
     assert_eq!(
         fake.call_contents("alpha"),
-        vec!["sleep:2500 alpha-0", "alpha-1", "alpha-2"],
+        vec!["sleep:250 alpha-0", "alpha-1", "alpha-2"],
         "alpha FIFO violated"
     );
     assert_eq!(
@@ -556,171 +536,5 @@ async fn queue_db_crash_restart_preserves_and_reconciles_state() {
     let _ = child2.wait();
 }
 
-/// Minimal in-process worker control plane backed by a [`FakeBackend`] so the
-/// real gateway binary exercises its HTTP node client, health probes, and failover.
-struct FakeNode {
-    base_url: String,
-    tx: Option<tokio::sync::oneshot::Sender<()>>,
-    handle: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl FakeNode {
-    async fn start(backend_url: String) -> Self {
-        let app = Router::new()
-            .route("/health", get(|| async { Json(json!({"ok": true})) }))
-            .route("/unload", post(|| async { Json(json!({"ok": true})) }))
-            .route(
-                "/load",
-                post(move |Json(b): Json<Value>| {
-                    let u = backend_url.clone();
-                    async move {
-                        let m = b["model"].as_str().unwrap_or("alpha");
-                        let s = b["slot"].as_str().unwrap_or("slot1");
-                        Json(json!({"url": u, "api_model": m, "model": m, "slot": s}))
-                    }
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = rx.await;
-                })
-                .await;
-        });
-        Self {
-            base_url: format!("http://127.0.0.1:{port}"),
-            tx: Some(tx),
-            handle: Some(handle),
-        }
-    }
-
-    async fn stop(mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(h) = self.handle.take() {
-            h.abort();
-            let _ = h.await;
-        }
-    }
-}
-
-impl Drop for FakeNode {
-    fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(h) = self.handle.take() {
-            h.abort();
-        }
-    }
-}
-
-#[tokio::test]
-async fn worker_failover_storm_routes_to_healthy_sibling() {
-    let fake_a = FakeBackend::start().await;
-    let fake_b = FakeBackend::start().await;
-    let worker_a = FakeNode::start(fake_a.url.clone()).await;
-    let worker_b = FakeNode::start(fake_b.url.clone()).await;
-
-    let gw = GatewayProc::start(
-        "chaos-failover",
-        json!({
-            "runtime": "llamacpp",
-            "gateway": {
-                "queue_timeout_s": 15,
-                "max_queue": 32,
-                "node_health_interval_s": 0.4,
-                "node_health_timeout_s": 0.5,
-                "node_failure_threshold": 2,
-            },
-            "nodes": {
-                "worker-a": { "url": worker_a.base_url, "allow_plaintext": true, "priority": 10, "weight": 1.0 },
-                "worker-b": { "url": worker_b.base_url, "allow_plaintext": true, "priority": 0, "weight": 1.0 },
-            },
-            "slots": [
-                { "name": "slot-a", "node": "worker-a", "role": "general", "memory_gib": 10, "max_concurrency": 2, "tensor_parallel_size": 1 },
-                { "name": "slot-b", "node": "worker-b", "role": "general", "memory_gib": 10, "max_concurrency": 2, "tensor_parallel_size": 1 },
-            ],
-            "models": { "alpha": {"memory_gib": 8, "max_replicas": 1} }
-        }),
-        &[("LOCAILITY_SKIP_RESERVE_CHECK", "1")],
-    )
-    .await;
-    let port = gw.port;
-
-    // 1. Pre-load alpha onto slot-a and confirm normal traffic serves through worker-a.
-    let load = post_json(
-        port,
-        "/admin/load",
-        &json!({"model": "alpha", "slot": "slot-a"}),
-        &[],
-    )
-    .await;
-    assert_eq!(load.status, 200, "load slot-a failed: {}", load.text());
-    let warmup = chat_req(port, "alpha", "warmup-on-a", &[]).await;
-    assert_eq!(warmup.status, 200, "warmup failed: {}", warmup.text());
-    assert_eq!(warmup.header("x-locaility-slot"), Some("slot-a"));
-
-    // 2. Kill worker-a AND drop fake_a so both backend sends and /health probes hit instant RST.
-    worker_a.stop().await;
-    drop(fake_a);
-    tokio::time::sleep(Duration::from_millis(25)).await;
-
-    // 3. Fire 8 concurrent requests; failover must route all traffic to slot-b.
-    let handles: Vec<_> = (0..8)
-        .map(|i| {
-            tokio::spawn(async move { chat_req(port, "alpha", &format!("storm-{i}"), &[]).await })
-        })
-        .collect();
-    let mut failover_headers = 0usize;
-    for h in handles {
-        let resp = tokio::time::timeout(Duration::from_secs(15), h)
-            .await
-            .expect("failover storm timed out")
-            .expect("storm join");
-        assert_eq!(resp.status, 200, "failover request failed: {}", resp.text());
-        assert_eq!(resp.header("x-locaility-slot"), Some("slot-b"));
-        if resp.header("x-locaility-failover") == Some("slot-a->slot-b") {
-            failover_headers += 1;
-        }
-    }
-    assert!(
-        failover_headers >= 1,
-        "expected X-LOCAILITY-Failover: slot-a->slot-b"
-    );
-    assert_eq!(
-        fake_b.snapshot_calls().len(),
-        8,
-        "all 8 storm requests must hit worker-b"
-    );
-
-    // 4. Verify /admin/nodes reports worker-a down and worker-b healthy, and gateway is idle.
-    assert!(
-        wait_node_state(
-            port,
-            &[("worker-a", "down"), ("worker-b", "healthy")],
-            Duration::from_secs(6)
-        )
-        .await,
-        "expected worker-a down and worker-b healthy: {}",
-        get_req(port, "/admin/nodes", &[]).await.text()
-    );
-    assert!(wait_health_eq(port, Some(0), Some(0), Duration::from_secs(5)).await);
-
-    // 5. Drop worker-b too and verify fail-fast 503 node_unavailable once all nodes are down.
-    worker_b.stop().await;
-    drop(fake_b);
-    assert!(wait_node_state(port, &[("worker-b", "down")], Duration::from_secs(6)).await);
-    let all_down = chat_req(port, "alpha", "all-workers-down", &[]).await;
-    assert_eq!(
-        all_down.status,
-        503,
-        "expected 503 node_unavailable, got {}",
-        all_down.text()
-    );
-    assert_eq!(all_down.json()["error"]["code"], "node_unavailable");
-}
+#[path = "parts/chaos_failover.rs"]
+mod failover;

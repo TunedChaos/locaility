@@ -216,11 +216,28 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
 
     // Multi-node `--nodes worker-a,local` with a giant remote model listed before a small local
     // model must size local `reserve_gate` against the first `"local"` work pair (not `worker-a`).
-    let prev_hw = std::env::var_os("LOCAILITY_HARDWARE_JSON");
-    std::env::set_var(
-        "LOCAILITY_HARDWARE_JSON",
-        r#"{"ram_total_gib":32.0,"ram_available_gib":16.0,"gpus":[{"vendor":"amd","name":"RX","vram_total_gib":12.0,"vram_free_gib":8.0,"unified":false}]}"#,
-    );
+    let multi_dir = unique_temp_dir("locaility-calibrate-multi-node-reserve");
+    let hw_path = multi_dir.join("hardware.json");
+    let gib = crate::hardware::GIB;
+    fs::write(
+        &hw_path,
+        json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpu": "Test CPU",
+            "cpu_count": 16,
+            "ram_total_bytes": 32 * gib,
+            "ram_available_bytes": 16 * gib,
+            "disk_free_bytes": 100 * gib,
+            "profile": "llamacpp-single",
+            "gpus": [{"vendor": "amd", "index": 0, "name": "RX", "vram_total_mib": 12288, "vram_free_mib": 8192, "unified": false}],
+            "gpu_count": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let _hw_guard =
+        crate::kit::test_env::EnvGuard::set("LOCAILITY_HARDWARE_JSON", hw_path.to_str().unwrap());
     let multi_cfg = json!({
         "runtime": "llamacpp",
         "gateway": {"host": "127.0.0.1", "port": port},
@@ -235,7 +252,6 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
             "local-piper": {"runtime": "piper", "url": format!("http://127.0.0.1:{port}"), "memory_gib": 0.5, "modalities": ["audio_out"]}
         }
     });
-    let multi_dir = unique_temp_dir("locaility-calibrate-multi-node-reserve");
     fs::write(multi_dir.join("config.json"), multi_cfg.to_string()).unwrap();
 
     assert!(
@@ -282,10 +298,7 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
     assert!(line.contains("node=worker-a") && line.contains("fp=fp_worker_gtx1080"));
 
     srv.abort();
-    match prev_hw {
-        Some(v) => std::env::set_var("LOCAILITY_HARDWARE_JSON", v),
-        None => std::env::remove_var("LOCAILITY_HARDWARE_JSON"),
-    }
+    drop(_hw_guard);
     let _ = fs::remove_dir_all(&multi_dir);
     let _ = fs::remove_dir_all(&dir);
 }

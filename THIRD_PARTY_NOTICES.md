@@ -17,7 +17,7 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 |---|---|---|---|
 | SQLite (amalgamation via `libsqlite3-sys` / `rusqlite` `bundled`) | [https://sqlite.org](https://sqlite.org) | Public Domain ([https://sqlite.org/copyright.html](https://sqlite.org/copyright.html)) | Dedicated to the public domain by D. Richard Hipp and contributors |
 
-## 2. Rust Gateway Dependencies (105 Resolved Crates)
+## 2. Rust Gateway Dependencies (125 Resolved Crates)
 
 | Crate | Version | SPDX License Expression | Authors / Maintainers | Upstream Repository |
 |---|---|---|---|---|
@@ -25,19 +25,27 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `axum` | `0.8.9` | `MIT` | - | [github.com/tokio-rs/axum](https://github.com/tokio-rs/axum) |
 | `axum-core` | `0.5.6` | `MIT` | - | [github.com/tokio-rs/axum](https://github.com/tokio-rs/axum) |
 | `base64` | `0.22.1` | `MIT OR Apache-2.0` | Marshall Pierce | [github.com/marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
+| `base64ct` | `1.8.3` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/formats](https://github.com/RustCrypto/formats) |
 | `bitflags` | `2.13.2` | `MIT OR Apache-2.0` | The Rust Project Developers | [github.com/bitflags/bitflags](https://github.com/bitflags/bitflags) |
 | `block-buffer` | `0.10.4` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 | `bytes` | `1.12.2` | `MIT` | Carl Lerche, Sean McArthur | [github.com/tokio-rs/bytes](https://github.com/tokio-rs/bytes) |
 | `cc` | `1.14.0` | `MIT OR Apache-2.0` | - | [github.com/rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | Alex Crichton | [github.com/rust-lang/cfg-if](https://github.com/rust-lang/cfg-if) |
+| `const-oid` | `0.9.6` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/formats/tree/master/const-oid](https://github.com/RustCrypto/formats/tree/master/const-oid) |
 | `cpufeatures` | `0.2.17` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 | `crypto-common` | `0.1.7` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/traits](https://github.com/RustCrypto/traits) |
+| `curve25519-dalek` | `4.1.4` | `BSD-3-Clause` | Isis Lovecruft, Henry de Valence | [github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek) |
+| `curve25519-dalek-derive` | `0.1.1` | `MIT/Apache-2.0` | - | [github.com/dalek-cryptography/curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) |
 | `data-encoding` | `2.11.1` | `MIT` | - | [github.com/ia0/data-encoding](https://github.com/ia0/data-encoding) |
+| `der` | `0.7.10` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/formats/tree/master/der](https://github.com/RustCrypto/formats/tree/master/der) |
 | `digest` | `0.10.7` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/traits](https://github.com/RustCrypto/traits) |
+| `ed25519` | `2.2.3` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/signatures/tree/master/ed25519](https://github.com/RustCrypto/signatures/tree/master/ed25519) |
+| `ed25519-dalek` | `2.2.0` | `BSD-3-Clause` | isis lovecruft, Tony Arcieri, Michael Rosenberg | [github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek) |
 | `equivalent` | `1.0.3` | `Apache-2.0 OR MIT` | - | [github.com/indexmap-rs/equivalent](https://github.com/indexmap-rs/equivalent) |
 | `errno` | `0.3.15` | `MIT OR Apache-2.0` | Chris Wong, Dan Gohman | [github.com/lambda-fairy/rust-errno](https://github.com/lambda-fairy/rust-errno) |
 | `fallible-iterator` | `0.3.0` | `MIT/Apache-2.0` | Steven Fackler | [github.com/sfackler/rust-fallible-iterator](https://github.com/sfackler/rust-fallible-iterator) |
 | `fallible-streaming-iterator` | `0.1.9` | `MIT/Apache-2.0` | Steven Fackler | [github.com/sfackler/fallible-streaming-iterator](https://github.com/sfackler/fallible-streaming-iterator) |
+| `fiat-crypto` | `0.2.9` | `MIT OR Apache-2.0 OR BSD-1-Clause` | Fiat Crypto library authors | [github.com/mit-plv/fiat-crypto](https://github.com/mit-plv/fiat-crypto) |
 | `find-msvc-tools` | `0.1.18` | `MIT OR Apache-2.0` | - | [github.com/rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 | `foldhash` | `0.2.0` | `Zlib` | Orson Peters | [github.com/orlp/foldhash](https://github.com/orlp/foldhash) |
 | `form_urlencoded` | `1.2.3` | `MIT OR Apache-2.0` | The rust-url developers | [github.com/servo/rust-url](https://github.com/servo/rust-url) |
@@ -47,6 +55,7 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `futures-task` | `0.3.34` | `MIT OR Apache-2.0` | - | [github.com/rust-lang/futures-rs](https://github.com/rust-lang/futures-rs) |
 | `futures-util` | `0.3.34` | `MIT OR Apache-2.0` | - | [github.com/rust-lang/futures-rs](https://github.com/rust-lang/futures-rs) |
 | `generic-array` | `0.14.7` | `MIT` | Bartłomiej Kamiński, Aaron Trent | [github.com/fizyk20/generic-array.git](https://github.com/fizyk20/generic-array.git) |
+| `getrandom` | `0.2.17` | `MIT OR Apache-2.0` | The Rand Project Developers | [github.com/rust-random/getrandom](https://github.com/rust-random/getrandom) |
 | `getrandom` | `0.3.4` | `MIT OR Apache-2.0` | The Rand Project Developers | [github.com/rust-random/getrandom](https://github.com/rust-random/getrandom) |
 | `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | - | [github.com/rust-lang/hashbrown](https://github.com/rust-lang/hashbrown) |
 | `hashlink` | `0.12.2` | `MIT OR Apache-2.0` | - | [github.com/djc/hashlink](https://github.com/djc/hashlink) |
@@ -68,6 +77,7 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `mio` | `1.2.5` | `MIT` | Carl Lerche, Thomas de Zeeuw, Tokio Contributors | [github.com/tokio-rs/mio](https://github.com/tokio-rs/mio) |
 | `percent-encoding` | `2.3.2` | `MIT OR Apache-2.0` | The rust-url developers | [github.com/servo/rust-url/](https://github.com/servo/rust-url/) |
 | `pin-project-lite` | `0.2.19` | `Apache-2.0 OR MIT` | - | [github.com/taiki-e/pin-project-lite](https://github.com/taiki-e/pin-project-lite) |
+| `pkcs8` | `0.10.2` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/formats/tree/master/pkcs8](https://github.com/RustCrypto/formats/tree/master/pkcs8) |
 | `pkg-config` | `0.3.34` | `MIT OR Apache-2.0` | Alex Crichton | [github.com/rust-lang/pkg-config-rs](https://github.com/rust-lang/pkg-config-rs) |
 | `ppv-lite86` | `0.2.21` | `MIT OR Apache-2.0` | The CryptoCorrosion Contributors | [github.com/cryptocorrosion/cryptocorrosion](https://github.com/cryptocorrosion/cryptocorrosion) |
 | `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | David Tolnay, Alex Crichton | [github.com/dtolnay/proc-macro2](https://github.com/dtolnay/proc-macro2) |
@@ -75,10 +85,13 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `r-efi` | `5.3.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | - | [github.com/r-efi/r-efi](https://github.com/r-efi/r-efi) |
 | `rand` | `0.9.5` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers | [github.com/rust-random/rand](https://github.com/rust-random/rand) |
 | `rand_chacha` | `0.9.0` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors | [github.com/rust-random/rand](https://github.com/rust-random/rand) |
+| `rand_core` | `0.6.4` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers | [github.com/rust-random/rand](https://github.com/rust-random/rand) |
 | `rand_core` | `0.9.5` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers | [github.com/rust-random/rand](https://github.com/rust-random/rand) |
 | `rsqlite-vfs` | `0.2.0` | `MIT` | - | [github.com/Spxg/sqlite-wasm-rs](https://github.com/Spxg/sqlite-wasm-rs) |
 | `rusqlite` | `0.43.0` | `MIT` | The rusqlite developers | [github.com/rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) |
+| `rustc_version` | `0.4.1` | `MIT OR Apache-2.0` | - | [github.com/djc/rustc-version-rs](https://github.com/djc/rustc-version-rs) |
 | `ryu` | `1.0.23` | `Apache-2.0 OR BSL-1.0` | David Tolnay | [github.com/dtolnay/ryu](https://github.com/dtolnay/ryu) |
+| `semver` | `1.0.28` | `MIT OR Apache-2.0` | David Tolnay | [github.com/dtolnay/semver](https://github.com/dtolnay/semver) |
 | `serde` | `1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar, David Tolnay | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_core` | `1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar, David Tolnay | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_derive` | `1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar, David Tolnay | [github.com/serde-rs/serde](https://github.com/serde-rs/serde) |
@@ -87,12 +100,16 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `serde_spanned` | `1.1.3` | `MIT OR Apache-2.0` | - | [github.com/toml-rs/toml](https://github.com/toml-rs/toml) |
 | `serde_urlencoded` | `0.7.1` | `MIT/Apache-2.0` | Anthony Ramine | [github.com/nox/serde_urlencoded](https://github.com/nox/serde_urlencoded) |
 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `sha2` | `0.10.9` | `MIT OR Apache-2.0` | RustCrypto Developers | [github.com/RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `shlex` | `2.0.1` | `MIT OR Apache-2.0` | comex, Fenhl, Adrian Taylor et al. | [github.com/comex/rust-shlex](https://github.com/comex/rust-shlex) |
 | `signal-hook-registry` | `1.4.9` | `MIT OR Apache-2.0` | Michal 'vorner' Vaner, Masaki Hara | [github.com/vorner/signal-hook](https://github.com/vorner/signal-hook) |
+| `signature` | `2.2.0` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/traits/tree/master/signature](https://github.com/RustCrypto/traits/tree/master/signature) |
 | `slab` | `0.4.12` | `MIT` | Carl Lerche | [github.com/tokio-rs/slab](https://github.com/tokio-rs/slab) |
 | `smallvec` | `1.16.6` | `MIT OR Apache-2.0` | The Servo Project Developers | [github.com/smallvec/smallvec](https://github.com/smallvec/smallvec) |
 | `socket2` | `0.6.5` | `MIT OR Apache-2.0` | Alex Crichton, Thomas de Zeeuw | [github.com/rust-lang/socket2](https://github.com/rust-lang/socket2) |
+| `spki` | `0.7.3` | `Apache-2.0 OR MIT` | RustCrypto Developers | [github.com/RustCrypto/formats/tree/master/spki](https://github.com/RustCrypto/formats/tree/master/spki) |
 | `sqlite-wasm-rs` | `0.6.3` | `MIT` | Spxg | [github.com/Spxg/sqlite-wasm-rs](https://github.com/Spxg/sqlite-wasm-rs) |
+| `subtle` | `2.6.1` | `BSD-3-Clause` | Isis Lovecruft, Henry de Valence | [github.com/dalek-cryptography/subtle](https://github.com/dalek-cryptography/subtle) |
 | `syn` | `2.0.119` | `MIT OR Apache-2.0` | David Tolnay | [github.com/dtolnay/syn](https://github.com/dtolnay/syn) |
 | `syn` | `3.0.10` | `MIT OR Apache-2.0` | David Tolnay | [github.com/dtolnay/syn](https://github.com/dtolnay/syn) |
 | `sync_wrapper` | `1.0.3` | `Apache-2.0` | Actyx AG | [github.com/Actyx/sync_wrapper](https://github.com/Actyx/sync_wrapper) |
@@ -123,8 +140,11 @@ Every third-party dependency compiled into `locaility-gateway` is verified in CI
 | `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | - | [github.com/microsoft/windows-rs](https://github.com/microsoft/windows-rs) |
 | `winnow` | `1.0.5` | `MIT` | - | [github.com/winnow-rs/winnow](https://github.com/winnow-rs/winnow) |
 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | Alex Crichton | [github.com/bytecodealliance/wit-bindgen](https://github.com/bytecodealliance/wit-bindgen) |
+| `x25519-dalek` | `2.0.1` | `BSD-3-Clause` | Isis Lovecruft, DebugSteven, Henry de Valence | [github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek) |
 | `zerocopy` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | - | [github.com/google/zerocopy](https://github.com/google/zerocopy) |
 | `zerocopy-derive` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | - | [github.com/google/zerocopy](https://github.com/google/zerocopy) |
+| `zeroize` | `1.9.2` | `Apache-2.0 OR MIT` | The RustCrypto Project Developers | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
+| `zeroize_derive` | `1.5.0` | `Apache-2.0 OR MIT` | The RustCrypto Project Developers | [github.com/RustCrypto/utils](https://github.com/RustCrypto/utils) |
 | `zmij` | `1.0.23` | `MIT` | David Tolnay | [github.com/dtolnay/zmij](https://github.com/dtolnay/zmij) |
 
 ## 3. Embedded Dashboard Frontend Runtime Libraries (4 Direct Runtime Packages)

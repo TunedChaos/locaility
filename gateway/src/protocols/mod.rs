@@ -6,11 +6,15 @@
 //! inward; the translation is pure and unit-tested, the pipeline is shared.
 
 pub mod anthropic;
+mod helpers;
 pub mod media;
 pub mod responses;
 mod stream_adapter;
 
-use std::time::Instant;
+use helpers::backend_unreachable;
+#[cfg(test)]
+pub(crate) use helpers::collect_stream_events;
+pub(crate) use helpers::{body_user, make_id, requested_model, sanitize_request_if_enabled};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -22,7 +26,6 @@ use serde_json::{json, Value};
 use crate::error::GatewayError;
 use crate::node_failover;
 use crate::proxy;
-use crate::scheduler::Dispatch;
 use crate::state::AppState;
 use crate::usage::UsageRecord;
 
@@ -560,168 +563,4 @@ pub(crate) async fn run_translated_chat(
     };
     *resp.headers_mut() = resp_headers;
     resp
-}
-
-/// The backend reply could not be parsed: record a 502, release the slot,
-/// and answer with the backend_error body (spec 3.1). A transport failure
-/// while collecting the body goes through node_failover::collect_or_failover
-/// instead, which also mirrors the live-view cleanup.
-async fn backend_unreachable(
-    state: &AppState,
-    record: &mut UsageRecord,
-    dispatch: &Dispatch,
-    started: Instant,
-) -> Response {
-    record.status = Some(StatusCode::BAD_GATEWAY.as_u16() as i64);
-    record.outcome = Some("backend_error".to_string());
-    record.latency_ms = Some(started.elapsed().as_millis() as i64);
-    if let Some(m) = record.model.as_deref() {
-        state.lb.record_error(&dispatch.slot_name, m);
-    }
-    state.usage.append(record.clone()).await;
-    state.scheduler.release(&dispatch.slot_name);
-    // Live view (issue #17): drop the slot entry if this request was tracked.
-    state.live.remove_slot(&dispatch.slot_name);
-    GatewayError::backend_error(format!(
-        "backend at {} could not be reached",
-        dispatch.base_url
-    ))
-    .into_response()
-}
-
-/// The requested model of a protocol request: a present, non-empty string or
-/// None. Shared validation for both adapters.
-pub(crate) fn requested_model(req: &Value) -> Option<&str> {
-    req.get("model")
-        .and_then(Value::as_str)
-        .filter(|model| !model.is_empty())
-}
-
-/// Strip foreign provider reasoning/thought signature material from a native
-/// protocol request before translation, when
-/// gateway.sanitize_thought_signatures is enabled (issue #40). Shared by both
-/// adapters so the config gate lives in one place.
-pub(crate) fn sanitize_request_if_enabled(state: &AppState, req: &mut Value) {
-    let enabled = state
-        .config
-        .read()
-        .map(|c| c.gateway.sanitize_thought_signatures)
-        .unwrap_or(true);
-    if enabled {
-        crate::sanitize::sanitize_request(req);
-    }
-}
-
-/// A short unique id with the given prefix (no new crates: clock nanos plus a
-/// counter). Used for message and response ids in translated replies.
-pub(crate) fn make_id(prefix: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!(
-        "{prefix}_{nanos:x}{:04x}",
-        COUNTER.fetch_add(1, Ordering::Relaxed) & 0xffff
-    )
-}
-
-/// The "user" reporting agent of a protocol request: metadata.user_id (Anthropic)
-/// or user (Responses), else None.
-pub(crate) fn body_user(req: &Value) -> Option<String> {
-    if let Some(user) = req
-        .get("metadata")
-        .and_then(|meta| meta.get("user_id"))
-        .and_then(Value::as_str)
-    {
-        if !user.is_empty() {
-            return Some(user.to_string());
-        }
-    }
-    if let Some(user) = req.get("user").and_then(Value::as_str) {
-        if !user.is_empty() {
-            return Some(user.to_string());
-        }
-    }
-    None
-}
-
-/// Test-only: drive a translator with fake OpenAI SSE chunks and collect the
-/// events it emits (each emitted SSE data payload parsed back into a Value).
-#[cfg(test)]
-pub(crate) fn collect_stream_events<T: ChunkTranslator>(
-    mut translator: T,
-    chunks: &[&str],
-) -> Vec<Value> {
-    let mut buf = BytesMut::new();
-    let mut out = Vec::new();
-    for chunk in chunks {
-        buf.extend_from_slice(chunk.as_bytes());
-        buf.extend_from_slice(b"\n");
-        while let Some(SseLine::Data(payload)) = next_sse_data_line(&mut buf) {
-            let obj: Value = serde_json::from_slice(&payload).unwrap();
-            translator.translate_chunk(&obj, &mut out);
-        }
-    }
-    translator.translate_done(&mut out);
-    let mut parsed = BytesMut::from(out.as_slice());
-    let mut events = Vec::new();
-    while let Some(SseLine::Data(payload)) = next_sse_data_line(&mut parsed) {
-        events.push(serde_json::from_slice(&payload).unwrap());
-    }
-    events
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn splits_sse_lines_and_skips_non_data() {
-        let mut buf = BytesMut::new();
-        assert!(next_sse_data_line(&mut buf).is_none());
-        buf.extend_from_slice(b"event: ping\r\ndata: {\"a\":1}\r\n\r\n");
-        assert!(
-            matches!(next_sse_data_line(&mut buf), Some(SseLine::Data(p)) if p == b"{\"a\":1}".to_vec())
-        );
-        assert!(next_sse_data_line(&mut buf).is_none());
-        buf.extend_from_slice(b"data: [DONE]\n");
-        assert!(matches!(next_sse_data_line(&mut buf), Some(SseLine::Done)));
-        buf.extend_from_slice(b": keepalive\ndata:\ndata: tail");
-        // The last line has no newline yet, so it is incomplete: None.
-        assert!(next_sse_data_line(&mut buf).is_none());
-        buf.extend_from_slice(b"\n");
-        assert!(
-            matches!(next_sse_data_line(&mut buf), Some(SseLine::Data(p)) if p == b"tail".to_vec())
-        );
-    }
-
-    #[test]
-    fn formats_sse_events() {
-        let named = sse_event(Some("message_start"), &json!({"type": "message_start"}));
-        assert_eq!(
-            String::from_utf8_lossy(&named),
-            "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
-        );
-        let plain = sse_event(None, &json!({"type": "x"}));
-        assert_eq!(
-            String::from_utf8_lossy(&plain),
-            "data: {\"type\":\"x\"}\n\n"
-        );
-    }
-
-    #[test]
-    fn validates_model_and_user() {
-        assert_eq!(requested_model(&json!({"model": "m"})), Some("m"));
-        assert_eq!(requested_model(&json!({"model": ""})), None);
-        assert_eq!(requested_model(&json!({})), None);
-        assert_eq!(
-            body_user(&json!({"metadata": {"user_id": "u1"}})).as_deref(),
-            Some("u1")
-        );
-        assert_eq!(body_user(&json!({"user": "u2"})).as_deref(), Some("u2"));
-        assert_eq!(body_user(&json!({})), None);
-    }
 }

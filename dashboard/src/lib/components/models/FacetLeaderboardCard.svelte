@@ -114,11 +114,7 @@
 		filterFacetLeaderRows(leaders, domainFilter, sourceFilter).map((row) => ({
 			row,
 			band: posteriorCredibleBandPct(row.alpha, row.beta),
-			badge: facetLeaderSourceBadge(
-				row.prior_source === 'worker_heartbeat' && row.total_runs > 0
-					? 'worker_heartbeat'
-					: row.source
-			)
+			badge: facetLeaderSourceBadge(row.source)
 		}))
 	);
 

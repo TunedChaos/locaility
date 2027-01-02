@@ -5,7 +5,7 @@ members = ["gateway", "crates/xtask"]
 default-members = ["gateway"]
 
 [workspace.package]
-version = "0.47.0"
+version = "0.48.2"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-or-later"
@@ -24,6 +24,11 @@ serde_json = "1"
 toml = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 libc = "0.2"
+base64 = "0.22"
+getrandom = "0.3"
+socket2 = "0.6"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 
 [profile.release]
 opt-level = "s"

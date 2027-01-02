@@ -122,10 +122,16 @@ test('API Reference catalog covers 100% of frozen docs/interface-contract.json /
 		);
 	}
 
-	const openapiCoreRs = fs.readFileSync(
-		path.join(REPO_ROOT, 'gateway/src/openapi_paths_core.rs'),
-		'utf8'
+	const openapiCoreCandidates = [
+		'gateway/src/admin/openapi_paths_core.rs',
+		'crates/locaility-server/src/admin/openapi_paths_core.rs',
+		'gateway/src/openapi_paths_core.rs'
+	];
+	const openapiCoreRel = openapiCoreCandidates.find((rel) =>
+		fs.existsSync(path.join(REPO_ROOT, rel))
 	);
+	assert.ok(openapiCoreRel, 'openapi_paths_core.rs must exist in workspace');
+	const openapiCoreRs = fs.readFileSync(path.join(REPO_ROOT, openapiCoreRel), 'utf8');
 	const rustV1Paths = [...openapiCoreRs.matchAll(/"(\/v1\/[a-z0-9/_-]+)"/g)].map((m) => m[1]);
 	assert.ok(rustV1Paths.length >= 10);
 	for (const v1Path of new Set(rustV1Paths)) {

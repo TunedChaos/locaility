@@ -13,20 +13,19 @@ mod pty_actions;
 use crate::cli_kit;
 use crate::config::Config;
 use crate::control::staged::backup_and_write_config;
-use crate::harness::auto_select::{resolve_auto_harness_pool_with_detected, AutoHarnessIntent};
+use crate::harness::auto_select::{resolve_auto_harness_pool, AutoHarnessIntent};
 use crate::harness::intel_sync::{
     load_verified_harness_intel, read_harness_intel_meta, sync_weekly_intel_live,
 };
 use crate::harness::portability::audit_project_portability;
 use crate::harness::prereqs::{
-    check_prereqs, current_home_dir, current_path_dirs, execute_headless_zero_sudo,
-    plan_prereqs_with_env, run_cmd_with_augmented_path, HostPlatform,
+    check_prereqs, execute_headless_zero_sudo, run_cmd_with_augmented_path,
 };
 use crate::harness::pty_session::global_session_manager;
 use crate::harness::recommend::{
     compare_harnesses, recommend_harness, walk_away_score, RecommendReq,
 };
-use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade_with_detected;
+use crate::harness::upgrade_advisor::evaluate_uninstalled_upgrade;
 use crate::harness::{
     detect_all, find_graveyard_match, is_valid_auto_selector, load_catalog,
     load_harness_config_block, load_harnesses, wire, AutonomyTier,
@@ -60,12 +59,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
     let catalog = load_catalog(state_dir).unwrap_or_default();
     let h_block = load_harness_config_block(cfg);
     let gw_base = wire::gateway_base_url(cfg);
-    let installed_ids: Vec<String> = detected
-        .iter()
-        .filter(|d| d.installed)
-        .map(|d| d.id.clone())
-        .collect();
-    let pool = resolve_auto_harness_pool_with_detected(state_dir, cfg, Some(&installed_ids));
+    let pool = resolve_auto_harness_pool(state_dir, cfg);
 
     let h_meta = read_harness_intel_meta(state_dir);
     let m_meta = read_model_intel_meta(state_dir);
@@ -93,10 +87,6 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
         })
         .collect();
 
-    let path_dirs = current_path_dirs();
-    let home_dir = current_home_dir();
-    let platform = HostPlatform::detect_with_env(&path_dirs, home_dir.as_deref());
-
     let catalog_json: Vec<Value> = catalog
         .harnesses
         .iter()
@@ -108,13 +98,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
                 .exclude
                 .iter()
                 .any(|ex| ex.eq_ignore_ascii_case(&e.id));
-            let prereq_rep = plan_prereqs_with_env(
-                Some(&e.id),
-                &e.prereqs,
-                &platform,
-                &path_dirs,
-                home_dir.as_deref(),
-            );
+            let prereq_rep = check_prereqs(Some(&e.id), &e.prereqs);
             let cmd_sudo = e
                 .effective_install_cmd()
                 .is_some_and(|c| c.contains("sudo "));
@@ -162,7 +146,7 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
     let active_raw = cfg.pointer("/harness/id").cloned().unwrap_or(Value::Null);
     let mode = if h_block.is_auto() { "auto" } else { "pinned" };
     let parsed_cfg = Config::from_value(cfg).unwrap_or_default();
-    let recommended_install = evaluate_uninstalled_upgrade_with_detected(
+    let recommended_install = evaluate_uninstalled_upgrade(
         state_dir,
         cfg,
         &parsed_cfg,
@@ -172,7 +156,6 @@ pub fn build_harnesses_snapshot(state_dir: &Path, cfg: &Value) -> Value {
         AutoHarnessIntent::General,
         Tier::Medium,
         None,
-        Some(&installed_ids),
     );
 
     json!({

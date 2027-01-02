@@ -158,9 +158,9 @@ pub async fn update(State(state): State<AppState>, headers: HeaderMap, body: Byt
     if !authorized(&state, &headers) {
         return unauthorized_response();
     }
-    let payload: Value = match serde_json::from_slice::<Value>(&body) {
-        Ok(v) if v.is_object() => v,
-        _ => {
+    let payload: Value = match crate::safe_json::parse_bounded_json_object(&body, 256 * 1024) {
+        Ok(v) => v,
+        Err(_) => {
             return GatewayError::invalid_request("request body must be a JSON object")
                 .into_response();
         }

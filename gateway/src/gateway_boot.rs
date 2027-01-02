@@ -3,11 +3,16 @@
 //! CLI flag parsing, default state directory resolution, and Unix/non-Unix
 //! signal handlers for `locaility-gateway`.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
-use crate::state;
-#[cfg(unix)]
-use crate::{admin, events};
+use crate::cli_entry::default_state_dir;
+use crate::{
+    admin, config, controller, db_maint, energy, events, hardware, hardware_caps, history, lb,
+    monitor, node_auth, node_discovery, node_health, queue_store, reaper, router, scheduler, setup,
+    state, task_holds, usage,
+};
 
 pub(crate) const USAGE: &str = "usage: locaility-gateway [--config PATH] [--state-dir DIR] [--host HOST] [--port PORT] [--allow-insecure-lan]
 
@@ -162,4 +167,238 @@ pub(crate) fn spawn_event_fanout(
         crate::events_io::spawn_worker_event_pusher(app_state.events.clone(), url, signing_key);
     }
     (webhook_dispatcher, event_socket_path, event_socket_task)
+}
+
+pub(crate) async fn run_gateway(args_vec: Vec<String>) {
+    let args = match parse_args(args_vec.into_iter()) {
+        Ok(a) => a,
+        Err(msg) if msg.is_empty() => {
+            println!("{USAGE}");
+            return;
+        }
+        Err(msg) => {
+            eprintln!("locaility-gateway: {msg}\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
+    let config_path = args.config.unwrap_or_else(|| state_dir.join("config.json"));
+    let mut cfg = match config::Config::load(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let usage = match usage::UsageDb::new(&state_dir) {
+        Ok(u) => Arc::new(u),
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let task_holds = match task_holds::TaskHolds::new(
+        &state_dir.join("locaility.db"),
+        cfg.gateway.task_hold_expiry_s,
+        cfg.gateway.task_crash_grace_s,
+        cfg.gateway.task_heartbeat_expiry_s,
+        cfg.gateway.task_queue_grace_s,
+        cfg.gateway.task_fix_round_cap,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let host = args.host.unwrap_or_else(|| cfg.gateway.host.clone());
+    cfg.gateway.host = host.clone();
+    let port = args.port.unwrap_or(cfg.gateway.port);
+    let allow_insecure = args.allow_insecure_lan || cfg.gateway.allow_insecure_lan;
+    if let Some(w) = admin::check_config_for_plaintext_token(&config_path) {
+        eprintln!("locaility-gateway: {w}");
+    }
+    if let Some(w) = node_auth::check_nodes_for_plaintext_tokens(&config_path) {
+        eprintln!("locaility-gateway: {w}");
+    }
+    let admin_tok = admin::configured_token(&cfg.gateway.admin_token_env);
+    match admin::validate_gateway_auth(
+        &host,
+        &cfg.gateway.admin_token_env,
+        admin_tok.as_deref(),
+        allow_insecure,
+    ) {
+        Ok(Some(w)) => eprintln!("locaility-gateway: {w}"),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    }
+    let cfg = Arc::new(RwLock::new(cfg));
+    let controller =
+        controller::Controller::from_config(cfg.clone(), Some(&config_path), state_dir.clone());
+    let scheduler = scheduler::Scheduler::new(cfg.clone(), controller.clone());
+    match task_holds.restore_sync() {
+        Ok(holds) if !holds.is_empty() => {
+            eprintln!(
+                "locaility-gateway: restored {} task hold(s) from the previous run",
+                holds.len()
+            );
+            scheduler.restore_holds(&holds);
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("locaility-gateway: task hold restore failed: {e}"),
+    }
+    let queue_store_cfg = match queue_store::QueueStoreConfig::from_file(&config_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let queue_store = match queue_store::QueueStore::open(&queue_store_cfg, &state_dir) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("locaility-gateway: {e}");
+            std::process::exit(2);
+        }
+    };
+    let recovered_interrupted = queue_store.list_interrupted().len();
+    if recovered_interrupted > 0 {
+        eprintln!(
+            "locaility-gateway: recovered {recovered_interrupted} interrupted prompt(s) from {}",
+            queue_store.backend_name()
+        );
+    }
+    let app_state = state::AppState::new(
+        cfg.clone(),
+        scheduler.clone(),
+        controller,
+        usage,
+        task_holds.clone(),
+        Some(config_path),
+    )
+    .with_queue_store(queue_store);
+    scheduler.attach_events(app_state.events.clone());
+    lb::seed_from_usage_db(&app_state);
+    {
+        let cfg_snap = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if cfg_snap.runtime != "static" {
+            match hardware::detect_info() {
+                Ok(info) => {
+                    let cap = hardware_caps::capability_from_info(info);
+                    hardware_caps::log_node_drift(&app_state.node_caps, &cfg_snap, "local", &cap);
+                    scheduler.update_node_capability("local", cap);
+                }
+                Err(e) => {
+                    eprintln!("locaility-gateway: warning: startup hardware probe failed: {e}");
+                }
+            }
+        }
+    }
+    node_discovery::run_startup(&app_state);
+    if !cfg.read().unwrap().nodes.is_empty()
+        && !setup::enforce::networked_nodes_enabled(&state_dir, true)
+    {
+        eprintln!(
+            "locaility-gateway: preferences.networked_nodes is off; not dispatching to {} configured remote node(s)",
+            cfg.read().unwrap().nodes.len()
+        );
+        cfg.write().unwrap().nodes.clear();
+        scheduler.sync_node_meta();
+    }
+    let seed_probes = node_discovery::probe_seeds(&app_state).await;
+    if !seed_probes.is_empty() {
+        let healthy = seed_probes.iter().filter(|p| p.ok).count();
+        eprintln!(
+            "locaility-gateway: discovery seeds: {healthy}/{} healthy",
+            seed_probes.len()
+        );
+    }
+    let reaper = reaper::spawn_with_leases(
+        cfg.clone(),
+        scheduler.clone(),
+        task_holds,
+        app_state.placement_leases.clone(),
+    );
+    let node_health_task = node_health::spawn_with_usage(
+        cfg.clone(),
+        scheduler.clone(),
+        app_state.node_health.clone(),
+        Some(app_state.usage.clone()),
+    );
+    let discovery_refresh = if app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .discovery
+        .refresh_s
+        > 0.0
+    {
+        Some(node_discovery::spawn_refresh(app_state.clone()))
+    } else {
+        None
+    };
+    history::spawn_sampler(app_state.clone());
+    monitor::spawn_sampler(app_state.clone());
+    energy::spawn_sampler(app_state.clone());
+    db_maint::spawn_maintenance_loop(app_state.clone());
+    let control_worker = app_state.control.spawn_idle_worker(app_state.clone());
+    let (webhook_dispatcher, event_socket_path, event_socket_task) =
+        spawn_event_fanout(&app_state, &state_dir);
+    app_state
+        .lan_runtime
+        .reconcile(&app_state, &state_dir)
+        .await;
+
+    let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("locaility-gateway: cannot bind {host}:{port}: {e}");
+            std::process::exit(1);
+        }
+    };
+    eprintln!("locaility-gateway listening on http://{host}:{port}");
+    app_state.events.emit(
+        events::GATEWAY_READY,
+        serde_json::json!({"host": host, "port": port}),
+    );
+    let sighup_task = spawn_sighup_reload(app_state.clone());
+    if let Err(e) = axum::serve(
+        listener,
+        router(app_state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    {
+        eprintln!("locaility-gateway: server error: {e}");
+        std::process::exit(1);
+    }
+    let has_nodes = !app_state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .nodes
+        .is_empty();
+    if has_nodes {
+        app_state
+            .events
+            .emit(events::NODE_DRAINING, serde_json::json!({}));
+    }
+    app_state.lan_runtime.shutdown().await;
+    app_state
+        .events
+        .emit(events::GATEWAY_STOPPING, serde_json::json!({}));
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    reaper.abort();
+    control_worker.abort();
+    node_health_task.abort();
+    discovery_refresh.inspect(|h| h.abort());
+    webhook_dispatcher.abort();
+    event_socket_task.inspect(|h| h.abort());
+    event_socket_path.inspect(|p| {
+        let _ = std::fs::remove_file(p);
+    });
+    sighup_task.abort();
 }

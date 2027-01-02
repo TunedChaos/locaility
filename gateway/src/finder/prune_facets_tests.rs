@@ -205,7 +205,7 @@ fn leaf_specialty_leader_is_protected_even_when_trailing_generalist_on_coarse_la
         "models": {
             "qwen-generalist": {"size_gib": 30.0, "roles": ["code"]},
             "rust-specialist-lora": {
-                "size_gib": 14.0,
+                "size_gib": 26.0,
                 "roles": ["code"],
                 "facets": ["code/systems/rust"]
             },
@@ -276,6 +276,15 @@ fn leaf_specialty_leader_is_protected_even_when_trailing_generalist_on_coarse_la
         0,
         0.25,
     ));
+
+    let without_facets =
+        plan_prune_with_all_scorecards(&cfg, &BTreeMap::new(), &bcards, &[], None, None);
+    let rust_without_facets = without_facets
+        .candidates
+        .iter()
+        .find(|c| c.name == "rust-specialist-lora")
+        .expect("without facets, 26 GiB specialist must be dominated on coarse large tier");
+    assert!(rust_without_facets.dominated);
 
     let report =
         plan_prune_with_all_scorecards(&cfg, &BTreeMap::new(), &bcards, &fcards, None, None);

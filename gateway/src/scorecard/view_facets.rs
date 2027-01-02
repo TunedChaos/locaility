@@ -256,7 +256,7 @@ pub fn build_facet_leaderboard_slice_with_remote(
                 })
                 .expect("non-empty facet group");
             let best = &best_item.card;
-            let source = if best_item.prior_source == "worker_heartbeat" && best.total_runs == 0 {
+            let source = if best_item.prior_source == "worker_heartbeat" {
                 "worker_heartbeat"
             } else if best.total_runs >= 5 {
                 "empirical"

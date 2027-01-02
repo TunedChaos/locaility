@@ -240,6 +240,8 @@ fn view_facets_synthesizes_worker_heartbeat_rows_and_resolves_worker_only_model_
 
     assert_eq!(leaders.len(), 1);
     assert_eq!(leaders[0]["leader_model"], json!("sd15-worker-only"));
+    assert_eq!(leaders[0]["prior_source"], json!("worker_heartbeat"));
+    assert_eq!(leaders[0]["source"], json!("worker_heartbeat"));
     assert_eq!(
         leaders[0]["leader_modalities"],
         json!(["image_out", "text"])
