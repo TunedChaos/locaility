@@ -447,3 +447,177 @@ async fn passive_proxy_records_joint_arm_for_agent_plus_bridge_tools_and_skips_p
     bsrv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn retroactive_cloud_escalation_penalizes_joint_arm_and_unknown_bridge_header_is_rejected() {
+    let mock_backend = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "id": "chatcmpl-esc",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "partial"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10}
+            }))
+        }),
+    );
+    let bl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", bl.local_addr().unwrap());
+    let bsrv = tokio::spawn(async move {
+        let _ = axum::serve(bl, mock_backend).await;
+    });
+
+    let dir = unique_temp_dir("locaility-joint-cloud-esc");
+    let mut models = BTreeMap::new();
+    models.insert(
+        "qwen3-coder".to_string(),
+        ModelSpec {
+            url: Some(backend_url),
+            memory_gib: 8.0,
+            roles: vec!["code".to_string()],
+            modalities: vec!["text".to_string(), "tool_calling".to_string()],
+            ..ModelSpec::default()
+        },
+    );
+    let cfg = Config {
+        runtime: "static".to_string(),
+        slots: vec![SlotConfig {
+            name: "slot1".to_string(),
+            memory_gib: 24.0,
+            ..SlotConfig::default()
+        }],
+        models,
+        ..Config::default()
+    };
+    std::fs::write(
+        dir.join("config.json"),
+        json!({
+            "schema_version": 1,
+            "runtime": "static",
+            "slots": [{"name": "slot1", "memory_gib": 24.0}],
+            "models": {"qwen3-coder": {"memory_gib": 8.0}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let cfg_arc = Arc::new(RwLock::new(cfg));
+    let sched = crate::scheduler::Scheduler::new(
+        Arc::clone(&cfg_arc),
+        crate::controller::Controller::Static,
+    );
+    let usage = Arc::new(crate::usage::UsageDb::new(&dir).unwrap());
+    let holds =
+        crate::task_holds::TaskHolds::new(&dir.join("holds.db"), 3600, 60, 120, 300, 5).unwrap();
+    let state = AppState::new(
+        cfg_arc,
+        sched,
+        crate::controller::Controller::Static,
+        Arc::clone(&usage),
+        holds,
+        None,
+    );
+    let app = crate::router(state);
+    let gl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_base = format!("http://{}", gl.local_addr().unwrap());
+    let gsrv = tokio::spawn(async move {
+        let _ = axum::serve(gl, app).await;
+    });
+    let client = crate::state::build_backend_client();
+
+    // 1. Untrusted arbitrary `X-LOCAILITY-Bridge` value must be rejected (zero SQLite bloat).
+    let r_bogus = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/chat/completions"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .header("X-LOCAILITY-Agent", "opencode")
+                .header("X-LOCAILITY-Facet", "spatial-3d/dcc/blender")
+                .header("X-LOCAILITY-Bridge", "bogus-injected-bridge-999")
+                .body(Full::new(Bytes::from(
+                    json!({
+                        "model": "qwen3-coder",
+                        "messages": [{"role": "user", "content": "Mesh bevel"}]
+                    })
+                    .to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_bogus.status(), StatusCode::OK);
+    let _ = r_bogus.into_body().collect().await;
+
+    // 2. Valid local request with task_id = "task-blender-esc-1", followed by cloud escalation.
+    let r_local = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{gw_base}/v1/chat/completions"))
+                .header("host", "127.0.0.1")
+                .header("content-type", "application/json")
+                .header("X-LOCAILITY-Agent", "opencode")
+                .header("X-LOCAILITY-Task", "task-blender-esc-1")
+                .header("X-LOCAILITY-Facet", "spatial-3d/dcc/blender")
+                .header("X-LOCAILITY-Bridge", "blender-mcp")
+                .body(Full::new(Bytes::from(
+                    json!({
+                        "model": "qwen3-coder",
+                        "messages": [{"role": "user", "content": "Create Geometry Nodes tree"}]
+                    })
+                    .to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_local.status(), StatusCode::OK);
+    let _ = r_local.into_body().collect().await;
+
+    usage
+        .append_cloud(crate::usage::CloudUsageRecord {
+            ts: None,
+            agent: Some("opencode".to_string()),
+            task_id: Some("task-blender-esc-1".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            tag: Some("spatial-3d/dcc/blender".to_string()),
+            tokens_in: 500,
+            tokens_out: 300,
+            cached_tokens: 0,
+            reason: Some("escalation".to_string()),
+            escalation: true,
+        })
+        .await;
+
+    let conn = crate::scorecard::store::open_readonly(&dir)
+        .unwrap()
+        .unwrap();
+    let bogus_cnt: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM joint_arm_scorecards WHERE bridge_id = 'bogus-injected-bridge-999'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    assert_eq!(
+        bogus_cnt, 0,
+        "unknown X-LOCAILITY-Bridge values must be rejected"
+    );
+
+    let (beta_after, esc_after): (f64, i64) = conn
+        .query_row(
+            "SELECT beta, escalations FROM joint_arm_scorecards WHERE harness_id = 'opencode' AND bridge_id = 'blender-mcp' AND facet = 'spatial-3d/dcc/blender'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("opencode + blender-mcp joint row");
+    assert!(
+        esc_after >= 1 && beta_after > 2.0,
+        "retroactive cloud escalation must increment escalations and beta on joint_arm_scorecards (got beta={beta_after}, esc={esc_after})"
+    );
+
+    gsrv.abort();
+    bsrv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

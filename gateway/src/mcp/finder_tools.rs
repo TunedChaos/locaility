@@ -57,7 +57,8 @@ pub(super) fn definitions() -> Value {
                     "adapter_of": {"type": "string", "description": "Optional base model alias (or '<org>/<repo>') when registering a hot-mounted GGUF LoRA adapter."},
                     "lora_scale": {"type": "number", "description": "Optional positive LoRA scaling factor (> 0.0) when adapter_of is set."},
                     "allow_unverified_org": {"type": "boolean", "description": "Explicitly allow downloading from a Hugging Face namespace outside router.discovery.trusted_hf_orgs after user approval (default false)."},
-                    "accept_license": {"type": "boolean", "description": "Acknowledge upstream model license, attribution duties, and user compliance responsibility for non-permissive/community-threshold/non-commercial models after user approval (default false)."}
+                    "accept_license": {"type": "boolean", "description": "Acknowledge upstream model license, attribution duties, and user compliance responsibility for non-permissive/community-threshold/non-commercial models after user approval (default false)."},
+                    "reinstall_venv": {"type": "boolean", "description": "Rebuild an existing tool virtualenv cleanly with --clear when download=true (default false)."}
                 },
                 "required": ["repo", "capability"],
                 "additionalProperties": false
@@ -86,7 +87,7 @@ pub(super) fn definitions() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "installed", "caps", "pending", "harvest", "prune", "remove"],
+                        "enum": ["status", "installed", "caps", "pending", "harvest", "repair_tools", "prune", "remove"],
                         "description": "Operation to perform (default: 'status')."
                     },
                     "name": {
@@ -400,6 +401,46 @@ fn exec_find_manage(args: &Value, state_dir: &Path) -> Value {
                 Err(e) => tool_err(e.msg),
             }
         }
+        "repair_tools" => {
+            let filter_tool = args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let hw = crate::hardware::detect_info().unwrap_or_default();
+            if !apply {
+                match crate::finder::tool_repair::plan_tool_repairs(state_dir, filter_tool, &hw) {
+                    Ok(rows) => tool_ok(
+                        serde_json::to_string(&json!({
+                            "dry_run": true,
+                            "action": "repair_tools",
+                            "detected_backend": crate::finder::tool_recipe::classify_pytorch_backend(&hw),
+                            "tools": rows,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                    Err(e) => tool_err(e.msg),
+                }
+            } else {
+                let mut cli_args = vec!["--yes".to_string(), "--json".to_string()];
+                if let Some(t) = filter_tool {
+                    cli_args.push("--tool".to_string());
+                    cli_args.push(t.to_string());
+                }
+                match crate::finder::tool_repair::cmd_repair_tools(&cli_args, state_dir) {
+                    Ok(0) => tool_ok(
+                        serde_json::to_string(&json!({
+                            "dry_run": false,
+                            "action": "repair_tools",
+                            "repaired": true,
+                        }))
+                        .unwrap_or_default(),
+                    ),
+                    Ok(rc) => tool_err(format!("repair_tools exited with status {rc}")),
+                    Err(e) => tool_err(e.msg),
+                }
+            }
+        }
         "prune" => {
             let cc = parse_models_cleanup_config(&cfg);
             let win = args
@@ -492,5 +533,53 @@ mod tests {
             rt_desc.contains("piper"),
             "runtime schema description must mention piper, got: {rt_desc}"
         );
+    }
+
+    #[test]
+    fn mcp_schemas_expose_reinstall_venv_and_find_manage_executes_repair_tools_dry_run() {
+        let defs = definitions();
+        let find_get = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "locaility_find_get")
+            .unwrap();
+        assert!(
+            find_get["inputSchema"]["properties"]
+                .get("reinstall_venv")
+                .is_some(),
+            "locaility_find_get inputSchema must declare reinstall_venv"
+        );
+
+        let find_manage = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "locaility_find_manage")
+            .unwrap();
+        let actions = find_manage["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(
+            actions.iter().any(|v| v.as_str() == Some("repair_tools")),
+            "locaility_find_manage action enum must include repair_tools"
+        );
+
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-mcp-repair-tools");
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::json!({"schema_version": 1, "tools": {}}).to_string(),
+        )
+        .unwrap();
+        let out = exec_find_manage(
+            &serde_json::json!({"action": "repair_tools", "apply": false}),
+            &dir,
+        );
+        assert_ne!(
+            out.get("isError").and_then(Value::as_bool),
+            Some(true),
+            "locaility_find_manage repair_tools dry-run failed: {out}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

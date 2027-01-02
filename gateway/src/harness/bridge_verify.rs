@@ -6,11 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,10 +20,11 @@ use crate::facets::{effective_model_modalities, Modality};
 use super::bridges::{load_bridges, BridgeEntry};
 use super::bridges_detect::{detect_host_binary_in_dirs, platform_search_roots};
 use super::prereqs::{augmented_user_path, current_home_dir};
-use super::runner::build_argv_and_env;
+use super::runner::{build_argv_and_env, run_command_bounded};
 use super::{wire, HarnessEntry};
 
-static VERIFY_SEQ: AtomicU64 = AtomicU64::new(1);
+const BRIDGE_CLI_TIMEOUT: Duration = Duration::from_secs(120);
+const REPAIR_HARNESS_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,18 +67,9 @@ struct ScratchVerifyDir {
 
 impl ScratchVerifyDir {
     fn new() -> Result<Self, String> {
-        let seq = VERIFY_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "locaility-bridge-verify-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).map_err(|e| format!("create verify scratch dir: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-        }
-        Ok(Self { path: dir })
+        Ok(Self {
+            path: crate::runtime::tool_media::create_atomic_0700_scratch_dir("bridge-verify")?,
+        })
     }
 }
 
@@ -165,6 +155,30 @@ fn collect_changed_or_prompt_files(
     changed
 }
 
+fn headless_binaries_for_bridge(b: &BridgeEntry) -> Vec<String> {
+    b.host_binaries
+        .iter()
+        .filter(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "openscad"
+                    | "openscad.exe"
+                    | "kicad-cli"
+                    | "kicad-cli.exe"
+                    | "blender"
+                    | "blender.exe"
+                    | "freecadcmd"
+                    | "freecadcmd.exe"
+                    | "godot"
+                    | "godot4"
+                    | "godot.exe"
+                    | "godot4.exe"
+            )
+        })
+        .cloned()
+        .collect()
+}
+
 fn resolve_candidate_bridges(
     state_dir: &Path,
     fa: &RequestFacetAnalysis,
@@ -185,8 +199,12 @@ fn resolve_candidate_bridges(
         if !hinted {
             continue;
         }
+        let headless_bins = headless_binaries_for_bridge(&b);
+        if headless_bins.is_empty() {
+            continue;
+        }
         let roots = platform_search_roots(&b);
-        if let Some(bin) = detect_host_binary_in_dirs(&b.host_binaries, &roots, true) {
+        if let Some(bin) = detect_host_binary_in_dirs(&headless_bins, &roots, true) {
             cands.push((b, bin));
         }
     }
@@ -296,7 +314,7 @@ fn prepare_bridge_batch(
                         });
                     }
                 }
-                ("freecad-mcp", "py" | "fcstd") => {
+                ("freecad-mcp", "py") => {
                     return Some(PreparedBridgeBatch {
                         bridge: bridge.clone(),
                         artifact: file.clone(),
@@ -305,17 +323,54 @@ fn prepare_bridge_batch(
                         drc_json: None,
                     });
                 }
-                ("godot-mcp", "gd" | "tscn" | "godot") => {
+                ("freecad-mcp", "fcstd") => {
                     return Some(PreparedBridgeBatch {
                         bridge: bridge.clone(),
                         artifact: file.clone(),
                         argv: vec![
                             bin_s,
-                            "--headless".into(),
-                            "--path".into(),
-                            cwd.to_string_lossy().to_string(),
-                            "--quit".into(),
+                            "-c".into(),
+                            "import sys, FreeCAD; doc = FreeCAD.openDocument(sys.argv[-1]); assert doc is not None".into(),
+                            file_s,
                         ],
+                        preview_png: None,
+                        drc_json: None,
+                    });
+                }
+                ("godot-mcp", "gd" | "tscn" | "godot") => {
+                    let mut proj_dir = cwd.to_path_buf();
+                    let mut anc = file.parent();
+                    while let Some(dir) = anc {
+                        if dir.join("project.godot").is_file() {
+                            proj_dir = dir.to_path_buf();
+                            break;
+                        }
+                        if dir == cwd {
+                            break;
+                        }
+                        anc = dir.parent();
+                    }
+                    let mut argv = vec![
+                        bin_s,
+                        "--headless".into(),
+                        "--path".into(),
+                        proj_dir.to_string_lossy().to_string(),
+                        "--check-only".into(),
+                    ];
+                    if ext == "gd" {
+                        let script_arg = file
+                            .strip_prefix(&proj_dir)
+                            .unwrap_or(file)
+                            .to_string_lossy()
+                            .to_string();
+                        argv.push("--script".into());
+                        argv.push(script_arg);
+                    }
+                    argv.push("--quit".into());
+                    return Some(PreparedBridgeBatch {
+                        bridge: bridge.clone(),
+                        artifact: file.clone(),
+                        argv,
                         preview_png: None,
                         drc_json: None,
                     });
@@ -346,10 +401,32 @@ fn parse_kicad_drc_violations(drc_path: &Path) -> Option<String> {
     (!issues.is_empty()).then(|| format!("KiCad DRC violations: {}", issues.join("; ")))
 }
 
-fn find_vlm_critic_model(cfg: &Config) -> Option<String> {
+fn is_usable_vlm(cfg: &Config, name: &str, spec: &crate::config::ModelSpec) -> bool {
+    if !effective_model_modalities(name, spec).contains(&Modality::ImageIn) {
+        return false;
+    }
+    let installed =
+        cfg.runtime == "static" || spec.url.is_some() || crate::runtime::is_downloaded(spec);
+    if !installed {
+        return false;
+    }
+    cfg.slots.is_empty()
+        || spec.url.is_some()
+        || cfg
+            .slots
+            .iter()
+            .any(|s| s.memory_gib <= 0.0 || spec.memory_gib <= s.memory_gib)
+}
+
+fn find_vlm_critic_model(cfg: &Config, author_model: &str) -> Option<String> {
+    if let Some(spec) = cfg.models.get(author_model) {
+        if is_usable_vlm(cfg, author_model, spec) {
+            return Some(author_model.to_string());
+        }
+    }
     cfg.models
         .iter()
-        .find(|(name, spec)| effective_model_modalities(name, spec).contains(&Modality::ImageIn))
+        .find(|(name, spec)| is_usable_vlm(cfg, name, spec))
         .map(|(name, _)| name.clone())
 }
 
@@ -366,9 +443,11 @@ fn extract_json_object_slice(raw: &str) -> Option<&str> {
 
 fn query_local_vlm_render_critic(
     raw_cfg: &Value,
+    parsed_cfg: &Config,
     vlm_model: &str,
     prompt: &str,
     png_path: &Path,
+    task_id: Option<&str>,
 ) -> Option<(bool, String)> {
     let png_bytes = fs::read(png_path).ok().filter(|b| !b.is_empty())?;
     let b64 = crate::licensing::sidecar::b64_encode(&png_bytes);
@@ -395,18 +474,22 @@ fn query_local_vlm_render_critic(
         ]
     });
     let url_owned = url;
+    let timeout_s = parsed_cfg.gateway.queue_timeout_s.max(180.0);
+    let mut hdrs: Vec<(&'static str, String)> = crate::cli_use::admin_headers(parsed_cfg);
+    hdrs.push(("X-LOCAILITY-Facet", "vision/render-critique/qa".to_string()));
+    hdrs.push(("X-LOCAILITY-Agent", "locaility-render-critic".to_string()));
+    if let Some(tid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        hdrs.push(("X-LOCAILITY-Task", tid.to_string()));
+        hdrs.push(("X-LOCAILITY-Task-Pid", std::process::id().to_string()));
+    }
     let resp = std::thread::scope(|s| {
         s.spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .ok()?;
-            let hdrs = [
-                ("X-LOCAILITY-Facet", "vision/render-critique/qa".to_string()),
-                ("X-LOCAILITY-Agent", "locaility-render-critic".to_string()),
-            ];
             rt.block_on(crate::http_client::post_json(
-                &url_owned, &hdrs, &payload, 30.0,
+                &url_owned, &hdrs, &payload, timeout_s,
             ))
             .ok()
         })
@@ -476,7 +559,7 @@ pub fn run_closed_loop_if_applicable(
     }
 
     let max_r = max_rounds.clamp(1, 5);
-    let vlm_model = find_vlm_critic_model(parsed_cfg);
+    let vlm_model = find_vlm_critic_model(parsed_cfg, model);
     let aug_path = augmented_user_path(current_home_dir().as_deref());
     let mut rounds = Vec::new();
     let mut extra_stdout = String::new();
@@ -494,14 +577,15 @@ pub fn run_closed_loop_if_applicable(
         active_bridge_id = Some(prep.bridge.id.clone());
 
         let (prog, rest) = prep.argv.split_first().expect("non-empty bridge argv");
-        let cli_out = Command::new(prog)
+        let mut cli_cmd = Command::new(prog);
+        cli_cmd
             .args(rest)
             .current_dir(cwd)
             .env("PATH", &aug_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output();
+            .stderr(Stdio::piped());
+        let cli_out = run_command_bounded(cli_cmd, None, BRIDGE_CLI_TIMEOUT);
 
         let (mut cli_code, mut cli_diag) = match cli_out {
             Ok(o) => {
@@ -536,7 +620,9 @@ pub fn run_closed_loop_if_applicable(
 
         if passed && preview_rendered && prep.bridge.prefers_vlm_critic {
             if let (Some(ref vm), Some(ref png)) = (&vlm_model, &prep.preview_png) {
-                if let Some((vp, vf)) = query_local_vlm_render_critic(raw_cfg, vm, prompt, png) {
+                if let Some((vp, vf)) =
+                    query_local_vlm_render_critic(raw_cfg, parsed_cfg, vm, prompt, png, task_id)
+                {
                     vlm_used_model = Some(vm.clone());
                     vlm_passed = Some(vp);
                     if !vf.is_empty() {
@@ -601,16 +687,11 @@ pub fn run_closed_loop_if_applicable(
         } else {
             cmd.stdin(Stdio::null());
         }
-        let repair_res = if entry.stdin_prompt {
-            cmd.spawn().and_then(|mut child| {
-                if let Some(mut sin) = child.stdin.take() {
-                    let _ = sin.write_all(repair_prompt.as_bytes());
-                }
-                child.wait_with_output()
-            })
-        } else {
-            cmd.output()
-        };
+        let repair_res = run_command_bounded(
+            cmd,
+            entry.stdin_prompt.then_some(repair_prompt.as_bytes()),
+            REPAIR_HARNESS_TIMEOUT,
+        );
         match repair_res {
             Ok(out) => {
                 extra_stdout.push_str(&String::from_utf8_lossy(&out.stdout));

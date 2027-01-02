@@ -523,10 +523,9 @@ pub fn detect_bridge_and_facet_from_payload(
         .filter(|s| !s.is_empty() && s.len() <= 64)
     {
         let low = bhdr.to_ascii_lowercase();
-        let facet = tag_facet
-            .clone()
-            .unwrap_or_else(|| default_facet_for_bridge_id(&low).to_string());
-        if facet != "general" {
+        let default_f = default_facet_for_bridge_id(&low);
+        if default_f != "general" {
+            let facet = tag_facet.clone().unwrap_or_else(|| default_f.to_string());
             return Some((low, facet));
         }
     }
@@ -560,4 +559,101 @@ pub fn detect_bridge_and_facet_from_payload(
         }
     }
     None
+}
+
+/// Apply retroactive cloud escalation feedback to existing `(node, fp, model, harness, *, facet, tier)`
+/// rows in `joint_arm_scorecards` when a local task subsequently escalates to cloud.
+#[allow(clippy::too_many_arguments)]
+pub fn record_retroactive_joint_escalation(
+    conn: &Connection,
+    state_dir: &Path,
+    node_id: &str,
+    hardware_fingerprint: &str,
+    model_id: &str,
+    raw_agent: Option<&str>,
+    effective_tag: Option<&str>,
+    tier: Tier,
+    is_escalation: bool,
+    ewma_alpha: f64,
+) -> Result<usize, String> {
+    let Some(agent) = raw_agent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(0);
+    };
+    let Some(harness_id) = resolve_canonical_harness_id(state_dir, agent) else {
+        return Ok(0);
+    };
+    migrate(conn)?;
+
+    let mut matched_bridges: Vec<(String, String)> = Vec::new();
+    if let Some(tag_raw) = effective_tag.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(fp) = crate::facets::resolve_freeform_facet(tag_raw)
+            .map(|(p, _)| p)
+            .or_else(|| FacetPath::parse(tag_raw))
+        {
+            if fp.as_str() != "general" {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT DISTINCT bridge_id FROM joint_arm_scorecards
+                         WHERE node_id = ?1 AND hardware_fingerprint = ?2
+                           AND model_id = ?3 AND harness_id = ?4 AND facet = ?5",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let bridges: Vec<String> = stmt
+                    .query_map(
+                        params![
+                            node_id,
+                            hardware_fingerprint,
+                            model_id,
+                            harness_id,
+                            fp.as_str()
+                        ],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .filter_map(Result::ok)
+                    .collect();
+                for bid in bridges {
+                    matched_bridges.push((bid, fp.as_str().to_string()));
+                }
+            }
+        }
+    }
+    if matched_bridges.is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "SELECT bridge_id, facet FROM joint_arm_scorecards
+                 WHERE node_id = ?1 AND hardware_fingerprint = ?2
+                   AND model_id = ?3 AND harness_id = ?4
+                 ORDER BY updated_at DESC LIMIT 1",
+            )
+            .map_err(|e| e.to_string())?;
+        if let Ok(pair) = stmt.query_row(
+            params![node_id, hardware_fingerprint, model_id, harness_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ) {
+            matched_bridges.push(pair);
+        }
+    }
+
+    let mut updated = 0usize;
+    for (bid, facet_str) in matched_bridges {
+        record_joint_arm_lineage_outcome(
+            conn,
+            node_id,
+            hardware_fingerprint,
+            model_id,
+            &harness_id,
+            &bid,
+            Some(&facet_str),
+            tier,
+            false,
+            is_escalation,
+            None,
+            None,
+            None,
+            ewma_alpha,
+        )?;
+        updated += 1;
+    }
+    Ok(updated)
 }

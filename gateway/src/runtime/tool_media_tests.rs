@@ -322,3 +322,188 @@ async fn tool_media_serve_custom_run_template_executes_without_shell_and_support
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn scratch_media_dir_uses_random_entropy_and_enforces_0700_atomic_mkdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s1 = worker::ScratchMediaDir::new("tool-media").expect("scratch 1");
+    let s2 = worker::ScratchMediaDir::new("tool-media").expect("scratch 2");
+    let n1 = s1.path().file_name().unwrap().to_string_lossy().to_string();
+    let n2 = s2.path().file_name().unwrap().to_string_lossy().to_string();
+    assert_ne!(n1, n2);
+    // Must contain >= 24 hex characters of CSPRNG suffix, never predictable `-1` / `-2`.
+    let tail1 = n1.rsplit('-').next().unwrap_or("");
+    assert!(
+        tail1.len() >= 24 && tail1.chars().all(|c| c.is_ascii_hexdigit()),
+        "expected random hex entropy suffix on scratch dir, got '{n1}'"
+    );
+    let meta = std::fs::symlink_metadata(s1.path()).unwrap();
+    assert!(meta.is_dir() && !meta.file_type().is_symlink());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn real_python_inline_worker_fails_closed_on_missing_neural_pipeline_and_ignores_stdout_noise(
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(sys_py) = ["/usr/bin/python3", "/bin/python3"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|p| p.is_file())
+    else {
+        return;
+    };
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-tool-media-realpy");
+    let venv = dir.join("venv");
+    let bin = venv.join("bin");
+    let empty_model_dir = dir.join("incomplete_wan_snap");
+    let site_dir = dir.join("fake_site");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&empty_model_dir).unwrap();
+    std::fs::create_dir_all(&site_dir).unwrap();
+
+    // Provide minimal `torch` + `imageio` + `numpy` stubs in PYTHONPATH that print
+    // progress noise to `sys.stdout` (simulating real library stdout logging).
+    // Without the fix, `run_video` silently falls back to `synth_video_pytorch`,
+    // imports `torch` (printing to stdout -> corrupting JSONL or returning fake 200 OK!).
+    std::fs::write(
+        site_dir.join("sitecustomize.py"),
+        "import sys; print('Loading ROCm runtime banner on stdout...', flush=True)\n",
+    )
+    .unwrap();
+
+    let fake_py = bin.join("python");
+    std::fs::write(
+        &fake_py,
+        format!(
+            "#!/bin/sh\nPYTHONPATH=\"{}\" exec \"{}\" \"$@\"\n",
+            site_dir.display(),
+            sys_py.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let app = build_tool_media_router(ToolMediaServeArgs {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        model_id: "wan2.2-ti2v-5b".to_string(),
+        capability: "video-generation".to_string(),
+        venv_dir: venv,
+        model_dir: empty_model_dir,
+        run_template: String::new(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = crate::state::build_backend_client();
+
+    let resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{base}/v1/videos/generations"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({
+                        "model": "wan2.2-ti2v-5b",
+                        "prompt": "ocean waves"
+                    })
+                    .to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_GATEWAY,
+        "incomplete neural model snapshot must fail closed with 502 instead of synthesizing fake video"
+    );
+    let err_txt =
+        String::from_utf8_lossy(&resp.into_body().collect().await.unwrap().to_bytes()).into_owned();
+    assert!(
+        !err_txt.contains("malformed worker JSON reply"),
+        "worker stdout must not corrupt JSONL control channel: {err_txt}"
+    );
+    assert!(
+        err_txt.contains("model_index.json") || err_txt.contains("incomplete"),
+        "expected explicit incomplete neural pipeline error instead of synth fallback: {err_txt}"
+    );
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tool_media_rejects_cross_capability_endpoint_and_blocks_dash_c_code_token_interpolation() {
+    let dir = crate::kit::test_env::unique_temp_dir("locaility-tool-media-capguard");
+    let venv = dir.join("venv");
+    let model_dir = dir.join("snap");
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    std::fs::create_dir_all(&model_dir).unwrap();
+    let pwn = dir.join("dash_c_pwned");
+
+    let app = build_tool_media_router(ToolMediaServeArgs {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        model_id: "trellis-image-large".to_string(),
+        capability: "3d".to_string(),
+        venv_dir: venv,
+        model_dir,
+        run_template: "/bin/sh -c \"echo '{prompt}' > /dev/null\"".to_string(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = crate::state::build_backend_client();
+
+    // 1. Video endpoint against a `3d` slot instance must return 400 Bad Request.
+    let cross_resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{base}/v1/videos/generations"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({"model": "trellis-image-large", "prompt": "clip"}).to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Custom `run_template` attempting `{prompt}` interpolation inside a `-c` script token must be rejected.
+    let inj_resp = client
+        .request(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{base}/v1/3d/generations"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(
+                    json!({
+                        "model": "trellis-image-large",
+                        "prompt": format!("'; touch {}; echo '", pwn.display())
+                    })
+                    .to_string(),
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inj_resp.status(), StatusCode::BAD_GATEWAY);
+    assert!(!pwn.exists(), "-c code-token interpolation must be blocked");
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

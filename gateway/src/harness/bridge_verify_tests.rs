@@ -361,3 +361,279 @@ fn kicad_drc_json_violations_trigger_closed_loop_repair() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn vlm_critic_prefers_multimodal_author_model_and_forwards_task_hold_and_auth_headers() {
+    let _lock = lock_env();
+    let dir = unique_temp_dir("locaility-bridge-vlm-hold");
+    let state_dir = dir.join("state");
+    let bin_dir = dir.join("bin");
+    let cwd = dir.join("ws");
+    let home_dir = dir.join("home");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
+    fs::write(
+        home_dir.join(".config/opencode/opencode.json"),
+        json!({"provider": {"locaility": {"options": {"baseURL": "http://127.0.0.1:18765/v1"}}}})
+            .to_string(),
+    )
+    .unwrap();
+
+    let seen_headers = Arc::new(std::sync::Mutex::new((
+        String::new(),
+        String::new(),
+        String::new(),
+    )));
+    let seen_srv = Arc::clone(&seen_headers);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (port, srv) = rt.block_on(async move {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                let seen_srv = Arc::clone(&seen_srv);
+                async move {
+                    let m = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+                    let t = headers
+                        .get("x-locaility-task")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let a = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    *seen_srv.lock().unwrap() = (m, t, a);
+                    Json(json!({
+                        "choices": [{"message": {"content": "{\"passed\":true,\"defects\":[]}"}}]
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (port, handle)
+    });
+
+    // `alpha-uninstalled-vl` sorts BEFORE `qwen-author-vl` alphabetically in BTreeMap,
+    // has `image_in`, and is NOT downloaded (`llamacpp` runtime with missing file).
+    // `qwen-author-vl` IS the active multimodal author model and has a valid URL.
+    fs::write(
+        state_dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "runtime": "llamacpp",
+            "default_model": "qwen-author-vl",
+            "gateway": {
+                "host": "127.0.0.1",
+                "port": port,
+                "admin_token_env": "LOCAILITY_TEST_CRITIC_TOKEN"
+            },
+            "slots": [{"name": "gpu0", "device": "gpu", "memory_gib": 24.0}],
+            "models": {
+                "alpha-uninstalled-vl": {
+                    "file": "/nonexistent/missing-alpha-vl.gguf",
+                    "memory_gib": 6.0,
+                    "modalities": ["text", "image_in"]
+                },
+                "qwen-author-vl": {
+                    "url": format!("http://127.0.0.1:{port}"),
+                    "memory_gib": 12.0,
+                    "modalities": ["text", "image_in", "tool_calling"]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    write_executable(
+        &bin_dir.join("opencode"),
+        &format!(
+            "#!/bin/sh\ncd \"{}\" || exit 1\nprintf 'cube([10,10,10]);\\n' > part.scad\nexit 0\n",
+            cwd.display()
+        ),
+    );
+    write_executable(
+        &bin_dir.join("openscad"),
+        "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then shift; out=\"$1\"; fi\n  shift\ndone\nprintf '\\211PNG\\r\\n\\032\\nok' > \"$out\"\nexit 0\n",
+    );
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _home_g = EnvGuard::set("HOME", &home_dir);
+    let _path_g = EnvGuard::set("PATH", format!("{}:{orig_path}", bin_dir.display()));
+    let _tok_g = EnvGuard::set("LOCAILITY_TEST_CRITIC_TOKEN", "secret-critic-tok-77");
+
+    let rep = run_harness(
+        &state_dir,
+        &RunHarnessOpts {
+            harness: Some("opencode".to_string()),
+            model: Some("qwen-author-vl".to_string()),
+            cwd: Some(cwd.clone()),
+            task_id: Some("hold-cad-42".to_string()),
+            verify_bridge: BridgeVerifyMode::ForceOn,
+            prompt: "Create OpenSCAD part.scad".to_string(),
+            ..RunHarnessOpts::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.final_exit_code, 0);
+    let (used_model, used_task, used_auth) = seen_headers.lock().unwrap().clone();
+    assert_eq!(
+        used_model, "qwen-author-vl",
+        "VLM critic must reuse multimodal author model instead of uninstalled alphabetically-first VLM"
+    );
+    assert_eq!(
+        used_task, "hold-cad-42",
+        "VLM critic must forward X-LOCAILITY-Task"
+    );
+    assert_eq!(
+        used_auth, "Bearer secret-critic-tok-77",
+        "VLM critic must forward gateway bearer auth header"
+    );
+
+    srv.abort();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn bridge_verify_ignores_gui_only_fallbacks_handles_fcstd_via_open_document_and_passes_godot_check_only(
+) {
+    let _lock = lock_env();
+    let dir = unique_temp_dir("locaility-bridge-headless-guards");
+    let state_dir = dir.join("state");
+    let bin_dir = dir.join("bin");
+    let cwd = dir.join("proj");
+    let home_dir = dir.join("home");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(cwd.join("subgame")).unwrap();
+    fs::create_dir_all(home_dir.join(".config/opencode")).unwrap();
+    fs::write(cwd.join("subgame/project.godot"), "[application]\n").unwrap();
+    fs::write(
+        home_dir.join(".config/opencode/opencode.json"),
+        json!({"provider": {"locaility": {"options": {"baseURL": "http://127.0.0.1:18765/v1"}}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("config.json"),
+        json!({"schema_version": 1, "runtime": "static", "models": {"q": {"url": "http://127.0.0.1:18765", "memory_gib": 4.0}}}).to_string(),
+    )
+    .unwrap();
+
+    let gui_kicad_marker = dir.join("gui_kicad_launched");
+    write_executable(
+        &bin_dir.join("kicad"),
+        &format!(
+            "#!/bin/sh\ntouch \"{}\"\nexit 0\n",
+            gui_kicad_marker.display()
+        ),
+    );
+    let fc_args_log = dir.join("freecadcmd_args.txt");
+    write_executable(
+        &bin_dir.join("freecadcmd"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nexit 0\n",
+            fc_args_log.display()
+        ),
+    );
+    let godot_args_log = dir.join("godot_args.txt");
+    write_executable(
+        &bin_dir.join("godot"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\nexit 0\n",
+            godot_args_log.display()
+        ),
+    );
+    write_executable(
+        &bin_dir.join("opencode"),
+        &format!(
+            "#!/bin/sh\ncd \"{}\" || exit 1\n\
+             case \"$*\" in\n\
+               *\"kicad\"*) printf '(kicad_pcb)' > b.kicad_pcb ;;\n\
+               *\"freecad\"*) printf 'PK\\003\\004binary_fcstd' > housing.fcstd ;;\n\
+               *\"godot\"*) printf 'extends Node\\n' > subgame/player.gd ;;\n\
+             esac\nexit 0\n",
+            cwd.display()
+        ),
+    );
+
+    // Isolate PATH strictly to bin_dir + /bin:/usr/bin (assuming no kicad-cli, or test exclusively bin_dir).
+    let _home_g = EnvGuard::set("HOME", &home_dir);
+    let _path_g = EnvGuard::set("PATH", format!("{}:/bin", bin_dir.display()));
+
+    // 1. GUI `kicad` (without `kicad-cli`) must NEVER be launched as a batch CLI.
+    let rep_kc = run_harness(
+        &state_dir,
+        &RunHarnessOpts {
+            harness: Some("opencode".to_string()),
+            model: Some("q".to_string()),
+            cwd: Some(cwd.clone()),
+            verify_bridge: BridgeVerifyMode::ForceOn,
+            prompt: "Update kicad board b.kicad_pcb".to_string(),
+            ..RunHarnessOpts::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !gui_kicad_marker.exists(),
+        "GUI kicad fallback must never be spawned"
+    );
+    assert!(rep_kc.bridge_verification.is_empty());
+
+    // 2. Binary `.fcstd` must pass `-c` `openDocument` to `freecadcmd`, NOT raw `.fcstd` as Python script.
+    let rep_fc = run_harness(
+        &state_dir,
+        &RunHarnessOpts {
+            harness: Some("opencode".to_string()),
+            model: Some("q".to_string()),
+            cwd: Some(cwd.clone()),
+            verify_bridge: BridgeVerifyMode::ForceOn,
+            prompt: "Update freecad housing.fcstd".to_string(),
+            ..RunHarnessOpts::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rep_fc.bridge_verification.len(), 1);
+    let fc_logged = fs::read_to_string(&fc_args_log).unwrap_or_default();
+    assert!(
+        fc_logged.contains("-c") && fc_logged.contains("openDocument"),
+        "expected freecadcmd -c ... openDocument for .fcstd, got: {fc_logged}"
+    );
+
+    // 3. Godot `.gd` in `subgame/player.gd` must invoke `--check-only` and `--script` with `subgame` project path.
+    let rep_gd = run_harness(
+        &state_dir,
+        &RunHarnessOpts {
+            harness: Some("opencode".to_string()),
+            model: Some("q".to_string()),
+            cwd: Some(cwd.clone()),
+            verify_bridge: BridgeVerifyMode::ForceOn,
+            prompt: "Write godot GDScript subgame/player.gd".to_string(),
+            ..RunHarnessOpts::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rep_gd.bridge_verification.len(), 1);
+    let gd_logged = fs::read_to_string(&godot_args_log).unwrap_or_default();
+    assert!(
+        gd_logged.contains("--check-only")
+            && gd_logged.contains("--script")
+            && gd_logged.contains("subgame"),
+        "expected godot --headless --path <subgame> --check-only --script ..., got: {gd_logged}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

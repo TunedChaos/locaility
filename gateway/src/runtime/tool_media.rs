@@ -28,6 +28,7 @@ use tokio::sync::Mutex;
 
 use super::builders::{expand_home, hf_hub_dir, resolve_hf_snapshot_dir};
 use crate::config::{Config, ModelSpec};
+pub(crate) use worker::create_atomic_0700_scratch_dir;
 use worker::{
     detect_safe_image_ext, parse_multipart_media_input, tokenize_run_template, ParsedMediaInput,
     ScratchMediaDir, WarmMediaWorker,
@@ -308,19 +309,30 @@ async fn run_custom_template(
     args: &ToolMediaServeArgs,
     input_arg: &str,
     prompt_str: &str,
+    prompt_file: &Path,
     out_target: &Path,
 ) -> Result<(String, Option<u32>), String> {
     let raw_tokens = tokenize_run_template(&args.run_template)?;
     let venv_s = args.venv_dir.to_string_lossy().to_string();
     let model_s = args.model_dir.to_string_lossy().to_string();
     let out_s = out_target.to_string_lossy().to_string();
+    let pfile_s = prompt_file.to_string_lossy().to_string();
 
     let mut resolved = Vec::with_capacity(raw_tokens.len());
+    let mut prev_is_inline_code = false;
     for tok in raw_tokens {
+        if prev_is_inline_code && (tok.contains("{prompt}") || tok.contains("{input}")) {
+            return Err(
+                "refusing unsafe {prompt}/{input} interpolation inside inline -c script token; pass {prompt}, {prompt_file}, or {input} as a discrete argv token"
+                    .to_string(),
+            );
+        }
+        prev_is_inline_code = matches!(tok.as_str(), "-c" | "--command" | "/c" | "-Command");
         let sub = tok
             .replace("{venv}", &venv_s)
             .replace("{model_dir}", &model_s)
             .replace("{output}", &out_s)
+            .replace("{prompt_file}", &pfile_s)
             .replace("{input}", input_arg)
             .replace("{prompt}", prompt_str);
         resolved.push(sub);
@@ -362,6 +374,15 @@ async fn handle_generation(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if st.args.capability != expected_cap {
+        return media_err(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "slot model '{}' serves capability '{}', not '{expected_cap}'",
+                st.args.model_id, st.args.capability
+            ),
+        );
+    }
     let parsed = match parse_incoming_media_request(&headers, &body) {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -441,11 +462,26 @@ async fn handle_generation(
         } else {
             out_file.clone()
         };
+        let prompt_file = scratch.path().join("prompt.txt");
+        if let Err(e) = fs::write(&prompt_file, parsed.prompt.as_bytes()) {
+            return media_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("write prompt.txt: {e}"),
+            );
+        }
         let input_arg = input_image_path
             .as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| parsed.prompt.clone());
-        match run_custom_template(&st.args, &input_arg, &parsed.prompt, &out_target).await {
+        match run_custom_template(
+            &st.args,
+            &input_arg,
+            &parsed.prompt,
+            &prompt_file,
+            &out_target,
+        )
+        .await
+        {
             Ok(pair) => pair,
             Err(e) => return media_err(StatusCode::BAD_GATEWAY, e),
         }

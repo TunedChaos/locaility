@@ -63,41 +63,32 @@ pub fn hf_repo_snapshot_cached(repo: &str) -> bool {
     })
 }
 
-/// Inspect the installed PyTorch compute backend inside `venv_dir`, falling back
-/// to `entry["pytorch_backend"]` when the Python binary is absent or `torch` is missing.
-pub fn probe_installed_pytorch_backend(venv_dir: &Path, entry: &Value) -> String {
+/// Inspect the installed PyTorch compute backend inside `venv_dir`. Always flags
+/// missing virtualenvs (`"missing_venv"`) and broken `import torch` environments
+/// (`"broken_torch"`) even if `entry["pytorch_backend"]` was previously stamped.
+pub fn probe_installed_pytorch_backend(venv_dir: &Path, _entry: &Value) -> String {
     let vpy = venv_python_path(venv_dir);
-    if vpy.is_file() {
-        let script = "import torch; print('rocm' if getattr(torch.version, 'hip', None) else ('cuda' if getattr(torch.version, 'cuda', None) else ('mps' if hasattr(torch.backends, 'mps') and torch.backends.mps.is_built() else 'cpu')))";
-        if let Ok(out) = Command::new(&vpy)
-            .args(["-c", script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .to_ascii_lowercase();
-                if matches!(s.as_str(), "rocm" | "cuda" | "mps" | "cpu") {
-                    return s;
-                }
-            }
-        }
-    }
-    if let Some(recorded) = entry
-        .get("pytorch_backend")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return recorded.to_ascii_lowercase();
-    }
     if !venv_dir.is_dir() || !vpy.is_file() {
         return "missing_venv".to_string();
     }
-    "unknown".to_string()
+    let script = "import torch; print('rocm' if getattr(torch.version, 'hip', None) else ('cuda' if getattr(torch.version, 'cuda', None) else ('mps' if hasattr(torch.backends, 'mps') and torch.backends.mps.is_built() else 'cpu')))";
+    if let Ok(out) = Command::new(&vpy)
+        .args(["-c", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(s.as_str(), "rocm" | "cuda" | "mps" | "cpu") {
+                return s;
+            }
+        }
+    }
+    "broken_torch".to_string()
 }
 
 fn plan_repairs_internal(
@@ -232,7 +223,6 @@ fn plan_repairs_internal(
     Ok(out)
 }
 
-#[cfg(test)]
 pub fn plan_tool_repairs(
     state_dir: &Path,
     filter_tool: Option<&str>,
@@ -392,7 +382,14 @@ mod tests {
         std::fs::write(snap.join("pipeline.json"), b"{}").unwrap();
 
         let venv_dir = dir.join("tools").join("trellis-image-large");
-        std::fs::create_dir_all(&venv_dir).unwrap();
+        std::fs::create_dir_all(venv_dir.join("bin")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fake_py = venv_dir.join("bin/python");
+            std::fs::write(&fake_py, "#!/bin/sh\necho cuda\n").unwrap();
+            std::fs::set_permissions(&fake_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
 
         let cfg = json!({
             "schema_version": 1,
@@ -448,6 +445,60 @@ mod tests {
         let missing_err =
             cmd_repair_tools(&["--tool".to_string(), "nonexistent".to_string()], &dir).unwrap_err();
         assert_eq!(missing_err.code, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_tools_flags_missing_venv_and_broken_torch_even_when_config_stamps_matching_backend() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = crate::kit::test_env::lock_env();
+        let dir = crate::kit::test_env::unique_temp_dir("locaility-tool-repair-stale");
+        let missing_venv = dir.join("tools").join("deleted-venv");
+        let broken_venv = dir.join("tools").join("broken-torch");
+        std::fs::create_dir_all(broken_venv.join("bin")).unwrap();
+        let broken_py = broken_venv.join("bin/python");
+        std::fs::write(
+            &broken_py,
+            "#!/bin/sh\necho 'ImportError: libamdhip64.so' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&broken_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cfg = json!({
+            "schema_version": 1,
+            "tools": {
+                "deleted-tool": {
+                    "capabilities": ["3d"],
+                    "venv": missing_venv.display().to_string(),
+                    "pytorch_backend": "rocm"
+                },
+                "broken-tool": {
+                    "capabilities": ["video-generation"],
+                    "venv": broken_venv.display().to_string(),
+                    "pytorch_backend": "rocm"
+                }
+            }
+        });
+        std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+
+        let rows = plan_tool_repairs(&dir, None, &amd_linux_hw()).unwrap();
+        assert_eq!(rows.len(), 2);
+        let del_row = rows.iter().find(|r| r.name == "deleted-tool").unwrap();
+        assert_eq!(del_row.current_backend, "missing_venv");
+        assert!(
+            del_row.needs_repair,
+            "deleted venv must require repair even if pytorch_backend=rocm"
+        );
+
+        let brk_row = rows.iter().find(|r| r.name == "broken-tool").unwrap();
+        assert_eq!(brk_row.current_backend, "broken_torch");
+        assert!(
+            brk_row.needs_repair,
+            "broken import torch must require repair even if pytorch_backend=rocm"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

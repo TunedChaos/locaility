@@ -406,25 +406,27 @@ pub fn on_cloud_usage_recorded(
     else {
         return;
     };
-    let prev: Option<(String, Option<String>, Option<String>)> = conn
+    type PrevLocalUsageRow = (String, Option<String>, Option<String>, Option<String>);
+    let prev: Option<PrevLocalUsageRow> = conn
         .query_row(
-            "SELECT model, slot, tag FROM usage
+            "SELECT model, slot, tag, agent FROM usage
              WHERE task_id = ?1 AND kind = 'local' AND model IS NOT NULL
              ORDER BY id DESC LIMIT 1",
             params![task_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .ok();
-    let Some((model_id, slot, tag)) = prev else {
+    let Some((model_id, slot, tag, prev_agent)) = prev else {
         return;
     };
     if model_id.is_empty() {
         return;
-    }
+    };
     let cfg = load_cfg_best_effort(state_dir);
     let (node_id, fp, is_dedicated_media) =
         resolve_slot_node_and_fingerprint(&cfg, slot.as_deref(), Some(model_id.as_str()));
     let effective_tag = tag.as_deref().or(record.tag.as_deref());
+    let effective_agent = prev_agent.as_deref().or(record.agent.as_deref());
     let tier = infer_record_tier(&cfg, &model_id, effective_tag);
     let key = ScorecardKey::new(node_id, fp, model_id, tier);
     if !is_dedicated_media {
@@ -439,6 +441,18 @@ pub fn on_cloud_usage_recorded(
         tier,
         is_escalation,
         &cfg.router,
+    );
+    let _ = super::joint_arm_store::record_retroactive_joint_escalation(
+        conn,
+        state_dir,
+        &key.node_id,
+        &key.hardware_fingerprint,
+        &key.model_id,
+        effective_agent,
+        effective_tag,
+        tier,
+        is_escalation,
+        cfg.router.ewma_alpha,
     );
     super::cache::invalidate_state_dir(state_dir);
 }
