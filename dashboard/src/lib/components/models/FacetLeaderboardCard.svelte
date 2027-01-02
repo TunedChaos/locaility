@@ -500,7 +500,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each filteredArms as { row, band, badge } (`${row.node_id}:${row.model_id}:${row.facet}:${row.task_tier}:${row.execution_mode ?? ''}:${row.runtime ?? ''}`)}
+					{#each filteredArms as { row, band, badge } (`${row.node_id}:${row.hardware_fingerprint}:${row.model_id}:${row.facet}:${row.task_tier}:${row.execution_mode ?? ''}:${row.runtime ?? ''}`)}
 						<tr>
 							<td class="min-w-0 py-2 font-mono text-xs [overflow-wrap:anywhere]">
 								{row.facet}

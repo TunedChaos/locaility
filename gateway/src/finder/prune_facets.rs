@@ -71,6 +71,33 @@ pub fn inferred_media_capability_tag(m: &Value) -> Option<String> {
     None
 }
 
+/// Normalize CLI/config media capability synonyms (`"tts"`, `"text-to-speech"`,
+/// `"stt"`, `"speech-to-text"`, `"image-gen"`, `"image-generation"`) to canonical
+/// leaf facet paths, falling back to `inferred_media_capability_tag` when neither
+/// `capabilities` nor `roles` was specified.
+pub fn normalize_prune_capability_tags(m: &Value, raw_tags: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for tag in raw_tags {
+        let canon = match tag.trim().to_ascii_lowercase().as_str() {
+            "tts" | "text-to-speech" | "audio-tts" => "audio/speech/tts".to_string(),
+            "stt" | "speech-to-text" | "audio-stt" => "audio/speech/stt".to_string(),
+            "image-gen" | "image-generation" | "text-to-image" => {
+                "art-2d/raster/illustration".to_string()
+            }
+            _ => tag,
+        };
+        if !out.contains(&canon) {
+            out.push(canon);
+        }
+    }
+    if out.is_empty() {
+        if let Some(inferred) = inferred_media_capability_tag(m) {
+            out.push(inferred);
+        }
+    }
+    out
+}
+
 fn is_dedicated_media_spec(spec: Option<&ModelSpec>) -> bool {
     let Some(rt) = spec.and_then(|s| s.runtime.as_deref()) else {
         return false;
@@ -235,7 +262,7 @@ pub fn merge_facet_prune_evals(
     }
     let coalesced = coalesce_facet_cards(cfg_ref, raw_tagged, &base_fps);
 
-    // Filter out lineage ancestor roll-ups per `(node_id, model_id, execution_mode, runtime)`.
+    // Filter out lineage ancestor roll-ups per `(node_id, base_fp, model_id, execution_mode, runtime)`.
     let leaf_cards: Vec<&CoalescedFacetCard> = coalesced
         .iter()
         .filter(|c| {
@@ -248,6 +275,7 @@ pub fn merge_facet_prune_evals(
             let prefix = format!("{}/", c.card.key.facet);
             !coalesced.iter().any(|other| {
                 other.card.key.node_id == c.card.key.node_id
+                    && other.base_fingerprint == c.base_fingerprint
                     && other.card.key.model_id == c.card.key.model_id
                     && other.execution_mode == c.execution_mode
                     && other.runtime == c.runtime
@@ -260,13 +288,14 @@ pub fn merge_facet_prune_evals(
         return;
     }
 
-    // Group leaf specialty cards by `(node_id, execution_mode, runtime, facet)`.
-    let mut by_arm_facet: BTreeMap<(&str, &str, &str, &str), Vec<&CoalescedFacetCard>> =
-        BTreeMap::new();
+    // Group leaf specialty cards by `(node_id, base_fp, execution_mode, runtime, facet)`.
+    type ArmFacetKey<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+    let mut by_arm_facet: BTreeMap<ArmFacetKey<'_>, Vec<&CoalescedFacetCard>> = BTreeMap::new();
     for c in &leaf_cards {
         by_arm_facet
             .entry((
                 c.card.key.node_id.as_str(),
+                c.base_fingerprint.as_str(),
                 c.execution_mode.as_str(),
                 c.runtime.as_str(),
                 c.card.key.facet.as_str(),
@@ -275,10 +304,9 @@ pub fn merge_facet_prune_evals(
             .push(*c);
     }
 
-    // Step 1: Protect #1 empirical leader per `(node_id, mode, runtime, leaf_facet)`.
-    let mut facet_leaders: BTreeMap<(&str, &str, &str, &str), &CoalescedFacetCard> =
-        BTreeMap::new();
-    for (gkey @ (node, _, _, facet), group) in &by_arm_facet {
+    // Step 1: Protect #1 empirical leader per `(node_id, base_fp, mode, runtime, leaf_facet)`.
+    let mut facet_leaders: BTreeMap<ArmFacetKey<'_>, &CoalescedFacetCard> = BTreeMap::new();
+    for (gkey @ (node, _, _, _, facet), group) in &by_arm_facet {
         let leader_opt = group
             .iter()
             .copied()
@@ -389,6 +417,7 @@ pub fn merge_facet_prune_evals(
         for c in mature_cards {
             let gkey = (
                 c.card.key.node_id.as_str(),
+                c.base_fingerprint.as_str(),
                 c.execution_mode.as_str(),
                 c.runtime.as_str(),
                 c.card.key.facet.as_str(),

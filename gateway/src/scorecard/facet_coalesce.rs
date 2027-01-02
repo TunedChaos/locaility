@@ -14,6 +14,7 @@ use crate::selector::Tier;
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoalescedFacetCard {
     pub card: FacetScorecard,
+    pub base_fingerprint: String,
     pub execution_mode: String,
     pub runtime: String,
     pub prior_source: String,
@@ -22,6 +23,7 @@ pub struct CoalescedFacetCard {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct CoalesceGroupKey {
     node_id: String,
+    base_fingerprint: String,
     model_id: String,
     facet: String,
     task_tier: Tier,
@@ -29,18 +31,30 @@ struct CoalesceGroupKey {
     runtime: String,
 }
 
+/// Extract the bare `<base_fp>` prefix preceding any `:<mode>[:<runtime>]` arm suffix.
+pub fn extract_base_fingerprint(hardware_fingerprint: &str) -> &str {
+    hardware_fingerprint
+        .split(':')
+        .next()
+        .unwrap_or(hardware_fingerprint)
+        .trim()
+}
+
 /// Extract optional `(execution_mode, Option<runtime>)` from `<base_fp>:<mode>[:<runtime>]`.
+/// Falls back to splitting on the first `':'` when `base_fp_hint` belongs to a
+/// different hardware fingerprint on the same node.
 pub fn parse_arm_suffix(
     hardware_fingerprint: &str,
     base_fp_hint: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    let tail = if let Some(bfp) = base_fp_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        let prefix = format!("{bfp}:");
-        hardware_fingerprint.strip_prefix(&prefix)?
-    } else {
-        let (_, rest) = hardware_fingerprint.split_once(':')?;
-        rest
-    };
+    let tail = base_fp_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|bfp| {
+            let prefix = format!("{bfp}:");
+            hardware_fingerprint.strip_prefix(&prefix)
+        })
+        .or_else(|| hardware_fingerprint.split_once(':').map(|(_, rest)| rest))?;
     let mut parts = tail.splitn(3, ':');
     let mode_raw = parts.next()?.trim();
     let mode = ExecutionMode::parse(mode_raw)?.as_str().to_string();
@@ -61,18 +75,34 @@ pub fn parse_arm_suffix(
     Some((mode, rt_opt))
 }
 
+fn looks_like_sd_alias(lower: &str) -> bool {
+    if lower.starts_with("sdcpp")
+        || lower.starts_with("sdxl")
+        || lower.contains("stable-diffusion")
+        || lower.starts_with("flux")
+    {
+        return true;
+    }
+    matches!(
+        lower
+            .strip_prefix("sd")
+            .and_then(|rest| rest.chars().next()),
+        Some('0'..='9' | '-' | '_')
+    )
+}
+
 /// Infer a specialized media runtime from model alias or facet path when a
 /// remote worker reports a model that is not duplicated in coordinator `cfg.models`.
 pub fn infer_unconfigured_media_runtime(model_id: &str, facet: &str) -> Option<&'static str> {
     let m = model_id.trim().to_ascii_lowercase();
     let f = facet.trim().to_ascii_lowercase();
-    if m.starts_with("piper") || f == "audio/speech/tts" {
+    if m.starts_with("piper") || m.starts_with("kokoro") || f == "audio/speech/tts" {
         return Some("piper");
     }
     if m.starts_with("whisper") || f == "audio/speech/stt" {
         return Some("whispercpp");
     }
-    if m.starts_with("sd") || m.contains("stable-diffusion") || f.starts_with("art-2d/raster") {
+    if looks_like_sd_alias(&m) || f.starts_with("art-2d/raster") {
         return Some("sdcpp");
     }
     None
@@ -83,6 +113,7 @@ fn default_node_mode_and_runtime(
     node_id: &str,
     model_id: &str,
     facet_hint: &str,
+    model_media_rt_hint: Option<&str>,
 ) -> (String, String) {
     let hw_profile = cfg.profile.as_deref().unwrap_or("");
     let spec_opt = cfg.models.get(model_id);
@@ -99,7 +130,9 @@ fn default_node_mode_and_runtime(
     let (mut cfg_mode, mut cfg_rt) =
         crate::mode_display::model_mode_and_runtime(cfg, model_id, node_slot_dev);
     if !cfg.models.contains_key(model_id) {
-        if let Some(inferred_rt) = infer_unconfigured_media_runtime(model_id, facet_hint) {
+        if let Some(inferred_rt) =
+            model_media_rt_hint.or_else(|| infer_unconfigured_media_runtime(model_id, facet_hint))
+        {
             cfg_rt = inferred_rt.to_string();
         }
     }
@@ -112,15 +145,19 @@ fn default_node_mode_and_runtime(
     (cfg_mode, cfg_rt)
 }
 
-/// Resolve `(execution_mode, runtime)` for a `FacetScorecard` row, honoring any
-/// explicit `<base_fp>:<mode>[:<runtime>]` suffix before falling back to slot/model config.
-pub fn resolve_card_mode_and_runtime(
+fn resolve_card_mode_and_runtime_inner(
     cfg: &Config,
     row: &FacetScorecard,
     base_fp_hint: Option<&str>,
+    model_media_rt_hint: Option<&str>,
 ) -> (String, String) {
-    let (cfg_mode, cfg_rt) =
-        default_node_mode_and_runtime(cfg, &row.key.node_id, &row.key.model_id, &row.key.facet);
+    let (cfg_mode, cfg_rt) = default_node_mode_and_runtime(
+        cfg,
+        &row.key.node_id,
+        &row.key.model_id,
+        &row.key.facet,
+        model_media_rt_hint,
+    );
     if let Some((arm_mode, arm_rt_opt)) =
         parse_arm_suffix(&row.key.hardware_fingerprint, base_fp_hint)
     {
@@ -153,7 +190,7 @@ fn max_opt_str(a: &Option<String>, b: &Option<String>) -> Option<String> {
     }
 }
 
-/// Pool rows sharing `(node_id, model_id, facet, task_tier, execution_mode, runtime)`
+/// Pool rows sharing `(node_id, base_fingerprint, model_id, facet, task_tier, execution_mode, runtime)`
 /// without double-counting the shared Beta prior or diluting measured `ewma_wh` with `0.0`.
 pub fn coalesce_facet_cards(
     cfg: &Config,
@@ -174,10 +211,31 @@ pub fn coalesce_facet_cards(
         100.0
     };
 
+    // Pre-infer a consistent media runtime across all lineage rows of each unconfigured (node, model).
+    let mut unconfigured_media_rt: BTreeMap<(String, String), &'static str> = BTreeMap::new();
+    for (c, _) in &cards {
+        if !cfg.models.contains_key(&c.key.model_id) {
+            if let Some(rt) = infer_unconfigured_media_runtime(&c.key.model_id, &c.key.facet) {
+                unconfigured_media_rt
+                    .entry((c.key.node_id.clone(), c.key.model_id.clone()))
+                    .or_insert(rt);
+            }
+        }
+    }
+
     let mut grouped: BTreeMap<CoalesceGroupKey, CoalescedFacetCard> = BTreeMap::new();
     for (mut card, raw_source) in cards {
-        let base_hint = base_fps.get(&card.key.node_id).map(String::as_str);
-        let (execution_mode, runtime) = resolve_card_mode_and_runtime(cfg, &card, base_hint);
+        let row_base_fp = extract_base_fingerprint(&card.key.hardware_fingerprint).to_string();
+        let base_hint = base_fps
+            .get(&card.key.node_id)
+            .map(String::as_str)
+            .filter(|bfp| *bfp == row_base_fp)
+            .or(Some(row_base_fp.as_str()));
+        let media_hint = unconfigured_media_rt
+            .get(&(card.key.node_id.clone(), card.key.model_id.clone()))
+            .copied();
+        let (execution_mode, runtime) =
+            resolve_card_mode_and_runtime_inner(cfg, &card, base_hint, media_hint);
         let source = if raw_source == "worker_heartbeat" {
             "worker_heartbeat".to_string()
         } else if card.total_runs > 0 {
@@ -185,17 +243,18 @@ pub fn coalesce_facet_cards(
         } else {
             "community_prior".to_string()
         };
-        if let Some(bfp) = base_hint {
+        if !row_base_fp.is_empty() {
             let (def_mode, def_rt) = default_node_mode_and_runtime(
                 cfg,
                 &card.key.node_id,
                 &card.key.model_id,
                 &card.key.facet,
+                media_hint,
             );
             if execution_mode == def_mode && runtime == def_rt {
                 card.key = FacetScorecardKey::new(
                     &card.key.node_id,
-                    bfp,
+                    &row_base_fp,
                     &card.key.model_id,
                     &card.key.facet,
                     card.key.task_tier,
@@ -204,6 +263,7 @@ pub fn coalesce_facet_cards(
         }
         let gkey = CoalesceGroupKey {
             node_id: card.key.node_id.clone(),
+            base_fingerprint: row_base_fp.clone(),
             model_id: card.key.model_id.clone(),
             facet: card.key.facet.clone(),
             task_tier: card.key.task_tier,
@@ -217,6 +277,7 @@ pub fn coalesce_facet_cards(
                     gkey,
                     CoalescedFacetCard {
                         card,
+                        base_fingerprint: row_base_fp,
                         execution_mode,
                         runtime,
                         prior_source: source,
@@ -232,6 +293,7 @@ pub fn coalesce_facet_cards(
                 if a.total_runs == 0 && b.total_runs > 0 {
                     *existing = CoalescedFacetCard {
                         card,
+                        base_fingerprint: row_base_fp,
                         execution_mode,
                         runtime,
                         prior_source: source,

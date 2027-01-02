@@ -203,7 +203,8 @@ pub fn list_for_node_base_fingerprint(
         }
         return Ok(out);
     }
-    let like_prefix = format!("{fp}:%");
+    let lower = format!("{fp}:");
+    let upper = format!("{fp};");
     let mut stmt = conn
         .prepare(
             "SELECT node_id, hardware_fingerprint, model_id, facet, task_tier,
@@ -211,12 +212,13 @@ pub fn list_for_node_base_fingerprint(
                     total_runs, escalations, last_used_at, updated_at
              FROM facet_scorecards
              WHERE node_id = ?1
-               AND (hardware_fingerprint = ?2 OR hardware_fingerprint LIKE ?3)
+               AND (hardware_fingerprint = ?2
+                    OR (hardware_fingerprint >= ?3 AND hardware_fingerprint < ?4))
              ORDER BY total_runs DESC, facet ASC, model_id ASC",
         )
         .map_err(|e| format!("prepare facet_scorecards by base fp failed: {e}"))?;
     let rows = stmt
-        .query_map(params![node_id, fp, like_prefix], row_to_card)
+        .query_map(params![node_id, fp, lower, upper], row_to_card)
         .map_err(|e| format!("query facet_scorecards by base fp failed: {e}"))?;
     let mut out = Vec::new();
     for item in rows {

@@ -222,12 +222,7 @@ fn model_tags(m: &Value) -> Vec<String> {
             }
         }
     }
-    if out.is_empty() {
-        if let Some(tag) = crate::finder::prune_facets::inferred_media_capability_tag(m) {
-            out.push(tag);
-        }
-    }
-    out
+    crate::finder::prune_facets::normalize_prune_capability_tags(m, out)
 }
 
 fn capability_owners(models: &[(String, Value)]) -> BTreeMap<String, Vec<String>> {

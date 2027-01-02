@@ -108,22 +108,52 @@ pub fn build_facet_leaderboard_slice(
 }
 
 /// Build `(facet_rows_json, facet_leaders_json)` including optional pre-sync
-/// worker `/health` `facet_scorecard_summaries`.
+/// worker `/health` `facet_scorecard_summaries` and coordinator-proxied or
+/// unprobed remote worker SQLite rows.
 pub fn build_facet_leaderboard_slice_with_remote(
     conn_opt: Option<&Connection>,
     cfg: &Config,
     node_fingerprints: &BTreeMap<String, String>,
     remote_facet_summaries: &BTreeMap<String, Vec<FacetScorecardSummary>>,
 ) -> (Vec<Value>, Vec<Value>) {
+    let mut candidate_nodes: BTreeSet<String> = node_fingerprints.keys().cloned().collect();
+    for k in remote_facet_summaries.keys() {
+        candidate_nodes.insert(k.clone());
+    }
+    for (name, ncfg) in &cfg.nodes {
+        if name != "local" && ncfg.enabled {
+            candidate_nodes.insert(name.clone());
+        }
+    }
+    for slot in &cfg.slots {
+        if let Some(n) = slot.node.as_deref().map(str::trim) {
+            if !n.is_empty() && n != "local" {
+                candidate_nodes.insert(n.to_string());
+            }
+        }
+    }
+
     let mut raw_cards: Vec<(FacetScorecard, &str)> = Vec::new();
-    for (node_id, fp) in node_fingerprints {
-        let loaded = conn_opt
-            .and_then(|conn| list_for_node_base_fingerprint(conn, node_id, fp).ok())
-            .unwrap_or_default();
+    for node_id in &candidate_nodes {
+        let query_fp = if node_id == "local" {
+            node_fingerprints.get("local").map(String::as_str)
+        } else {
+            Some("")
+        };
+        let loaded = match (conn_opt, query_fp) {
+            (Some(conn), Some(fp)) => {
+                list_for_node_base_fingerprint(conn, node_id, fp).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         if loaded.is_empty() && node_id != "local" {
+            let synth_fp = node_fingerprints
+                .get(node_id)
+                .map(String::as_str)
+                .unwrap_or("fp_remote");
             if let Some(summaries) = remote_facet_summaries.get(node_id) {
                 for s in summaries {
-                    if let Some(synth) = synthesize_facet_row(node_id, fp, s) {
+                    if let Some(synth) = synthesize_facet_row(node_id, synth_fp, s) {
                         raw_cards.push((synth, "worker_heartbeat"));
                     }
                 }
@@ -153,11 +183,16 @@ pub fn build_facet_leaderboard_slice_with_remote(
             .then_with(|| a.card.key.model_id.cmp(&b.card.key.model_id))
             .then_with(|| a.execution_mode.cmp(&b.execution_mode))
             .then_with(|| a.runtime.cmp(&b.runtime))
+            .then_with(|| {
+                a.card
+                    .key
+                    .hardware_fingerprint
+                    .cmp(&b.card.key.hardware_fingerprint)
+            })
     });
 
     let facet_rows_json: Vec<Value> = cards.iter().map(facet_row_json).collect();
 
-    // Map configured models covering each facet via model-card / spec harvest.
     let mut configured_coverage: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut model_modalities: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, spec) in &cfg.models {
@@ -173,7 +208,6 @@ pub fn build_facet_leaderboard_slice_with_remote(
         }
     }
 
-    // Group empirical / community-seeded facet scorecards by canonical facet path.
     let mut grouped: BTreeMap<String, Vec<&CoalescedFacetCard>> = BTreeMap::new();
     for c in &cards {
         if c.card.key.facet != "general" {
@@ -320,250 +354,5 @@ pub fn build_facet_leaderboard_slice_with_remote(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::node_health::{parse_health_report, NodeHealth};
-    use crate::scorecard::facet_store::record_facet_lineage_outcome;
-    use crate::selector::Tier;
-
-    #[test]
-    fn view_facets_coalesces_arm_suffixed_rows_preserves_wh_and_separates_distinct_modes() {
-        let cfg = Config::from_value(&json!({
-            "runtime": "llamacpp",
-            "slots": [
-                {"name": "local-gpu", "node": "local", "device": "gpu", "memory_gib": 24.0},
-                {"name": "worker-cpu", "node": "worker-3900x", "device": "cpu", "memory_gib": 26.0}
-            ],
-            "models": {
-                "piper-lessac": {
-                    "runtime": "piper",
-                    "tier": "small",
-                    "memory_gib": 0.5,
-                    "modalities": ["audio_out", "text"],
-                    "facets": ["audio/speech/tts"]
-                },
-                "qwen3-4b": {
-                    "tier": "small",
-                    "memory_gib": 3.5,
-                    "facets": ["code/systems/rust"]
-                }
-            }
-        }))
-        .unwrap();
-
-        let conn = Connection::open_in_memory().unwrap();
-        // 9 calibrate runs on bare fp_l with 0.0 Wh + 1 live proxy run on fp_l:cpu:piper with 0.0169 Wh.
-        for _ in 0..9 {
-            record_facet_lineage_outcome(
-                &conn,
-                "local",
-                "fp_l",
-                "piper-lessac",
-                Some("audio/speech/tts"),
-                Tier::Small,
-                true,
-                false,
-                Some(600.0),
-                Some(160.0),
-                Some(0.0),
-                &cfg.router,
-            )
-            .unwrap();
-        }
-        record_facet_lineage_outcome(
-            &conn,
-            "local",
-            "fp_l:cpu:piper",
-            "piper-lessac",
-            Some("audio/speech/tts"),
-            Tier::Small,
-            true,
-            false,
-            Some(240.0),
-            Some(260.0),
-            Some(0.01686),
-            &cfg.router,
-        )
-        .unwrap();
-
-        // worker-3900x also ran piper-lessac on audio/speech/tts.
-        for _ in 0..4 {
-            record_facet_lineage_outcome(
-                &conn,
-                "worker-3900x",
-                "fp_w:cpu:piper",
-                "piper-lessac",
-                Some("audio/speech/tts"),
-                Tier::Small,
-                true,
-                false,
-                Some(1300.0),
-                Some(12.0),
-                Some(0.024),
-                &cfg.router,
-            )
-            .unwrap();
-        }
-
-        // qwen3-4b ran in BOTH gpu (bare fp_l) and cpu (fp_l:cpu) on code/systems/rust.
-        for _ in 0..3 {
-            record_facet_lineage_outcome(
-                &conn,
-                "local",
-                "fp_l",
-                "qwen3-4b",
-                Some("code/systems/rust"),
-                Tier::Small,
-                true,
-                false,
-                Some(320.0),
-                Some(145.0),
-                Some(0.05),
-                &cfg.router,
-            )
-            .unwrap();
-            record_facet_lineage_outcome(
-                &conn,
-                "local",
-                "fp_l:cpu",
-                "qwen3-4b",
-                Some("code/systems/rust"),
-                Tier::Small,
-                true,
-                false,
-                Some(1100.0),
-                Some(28.0),
-                Some(0.08),
-                &cfg.router,
-            )
-            .unwrap();
-        }
-
-        let fps = BTreeMap::from([
-            ("local".to_string(), "fp_l".to_string()),
-            ("worker-3900x".to_string(), "fp_w".to_string()),
-        ]);
-        let (rows, leaders) =
-            build_facet_leaderboard_slice_with_remote(Some(&conn), &cfg, &fps, &BTreeMap::new());
-
-        let local_tts: Vec<&Value> = rows
-            .iter()
-            .filter(|r| {
-                r["node_id"] == "local"
-                    && r["model_id"] == "piper-lessac"
-                    && r["facet"] == "audio/speech/tts"
-            })
-            .collect();
-        assert_eq!(
-            local_tts.len(),
-            1,
-            "bare fp_l and fp_l:cpu:piper must coalesce into one cpu/piper row: {local_tts:?}"
-        );
-        assert_eq!(local_tts[0]["total_runs"], json!(10));
-        assert_eq!(local_tts[0]["execution_mode"], json!("cpu"));
-        assert_eq!(local_tts[0]["runtime"], json!("piper"));
-        assert_eq!(local_tts[0]["ewma_wh"], json!(0.0169));
-
-        let worker_tts: Vec<&Value> = rows
-            .iter()
-            .filter(|r| {
-                r["node_id"] == "worker-3900x"
-                    && r["model_id"] == "piper-lessac"
-                    && r["facet"] == "audio/speech/tts"
-            })
-            .collect();
-        assert_eq!(worker_tts.len(), 1);
-        assert_eq!(worker_tts[0]["total_runs"], json!(4));
-
-        let qwen_rust: Vec<&Value> = rows
-            .iter()
-            .filter(|r| {
-                r["node_id"] == "local"
-                    && r["model_id"] == "qwen3-4b"
-                    && r["facet"] == "code/systems/rust"
-            })
-            .collect();
-        assert_eq!(
-            qwen_rust.len(),
-            2,
-            "distinct gpu vs cpu arms must remain separate rows: {qwen_rust:?}"
-        );
-
-        let tts_leader = leaders
-            .iter()
-            .find(|l| l["facet"] == "audio/speech/tts")
-            .expect("audio/speech/tts leader present");
-        assert_eq!(tts_leader["nodes"], json!(["local", "worker-3900x"]));
-        assert_eq!(tts_leader["runtime"], json!("piper"));
-        assert_eq!(tts_leader["ewma_wh"], json!(0.0169));
-    }
-
-    #[test]
-    fn view_facets_synthesizes_worker_heartbeat_rows_and_resolves_worker_only_model_specs() {
-        let cfg = Config::from_value(&json!({
-            "runtime": "llamacpp",
-            "nodes": {
-                "worker-3900x": {
-                    "url": "http://127.0.0.1:18770",
-                    "allow_plaintext": true,
-                    "models": ["sd15-worker-only"]
-                }
-            },
-            "slots": [
-                {"name": "worker-gpu", "node": "worker-3900x", "device": "gpu", "memory_gib": 8.0}
-            ],
-            "models": {}
-        }))
-        .unwrap();
-
-        let health = NodeHealth::new();
-        let report = parse_health_report(&json!({
-            "version": "0.40.0",
-            "hardware_fingerprint": "fp_ea280a3be3225214",
-            "facet_scorecard_summaries": [{
-                "facet": "art-2d/raster/illustration",
-                "task_tier": "medium",
-                "model_id": "sd15-worker-only",
-                "alpha": 5.5,
-                "beta": 2.5,
-                "mean_p_success": 0.6875,
-                "ewma_latency_ms": 4253.41239,
-                "ewma_tok_s": 15.01234,
-                "ewma_wh": 0.08234,
-                "total_runs": 4
-            }]
-        }));
-        health.record_probe_report("worker-3900x", &report);
-        let (cached_fp, cached_facets) = health.facet_scorecards_for("worker-3900x");
-        assert_eq!(cached_fp.as_deref(), Some("fp_ea280a3be3225214"));
-        assert_eq!(cached_facets.len(), 1);
-
-        let conn = Connection::open_in_memory().unwrap();
-        let fps = BTreeMap::from([
-            ("local".to_string(), "fp_l".to_string()),
-            (
-                "worker-3900x".to_string(),
-                "fp_ea280a3be3225214".to_string(),
-            ),
-        ]);
-        let remote_map = BTreeMap::from([("worker-3900x".to_string(), cached_facets)]);
-        let (rows, leaders) =
-            build_facet_leaderboard_slice_with_remote(Some(&conn), &cfg, &fps, &remote_map);
-
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["node_id"], json!("worker-3900x"));
-        assert_eq!(rows[0]["model_id"], json!("sd15-worker-only"));
-        assert_eq!(rows[0]["prior_source"], json!("worker_heartbeat"));
-        assert_eq!(rows[0]["runtime"], json!("sdcpp"));
-        assert_eq!(rows[0]["execution_mode"], json!("gpu"));
-        assert_eq!(rows[0]["ewma_latency_ms"], json!(4253.4124));
-        assert_eq!(rows[0]["ewma_wh"], json!(0.0823));
-
-        assert_eq!(leaders.len(), 1);
-        assert_eq!(leaders[0]["leader_model"], json!("sd15-worker-only"));
-        assert_eq!(
-            leaders[0]["leader_modalities"],
-            json!(["image_out", "text"])
-        );
-    }
-}
+#[path = "view_facets_tests.rs"]
+mod tests;

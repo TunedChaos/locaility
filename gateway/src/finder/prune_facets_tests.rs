@@ -383,3 +383,80 @@ fn plan_prune_from_state_dir_reads_remote_worker_facet_scorecards_and_enforces_c
     assert!(!models.contains_key("sd-bad"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mixed_cli_tts_aliases_and_multi_base_fp_preserve_arm_suffix_and_compete_cleanly() {
+    let cfg = json!({
+        "default_model": "default-coder",
+        "models_cleanup": {"prune_unused": true, "window_days": 30, "min_requests": 1},
+        "models": {
+            "default-coder": {"size_gib": 14.0, "capabilities": ["code"]},
+            "piper-cli": {
+                "size_gib": 0.10,
+                "runtime": "piper",
+                "capabilities": ["text-to-speech"],
+                "roles": ["text-to-speech"]
+            },
+            "piper-minimal": {
+                "size_gib": 0.15,
+                "runtime": "piper"
+            }
+        }
+    });
+
+    let mut fcards = Vec::new();
+    // Stale hardware fingerprint fp_old had a lucky run, while current fp_new has 6 failures for piper-minimal.
+    fcards.extend(facet_lineage_cards(
+        "worker-3900x",
+        "fp_old",
+        "piper-minimal",
+        "audio/speech/tts",
+        Tier::Small,
+        4.5,
+        2.5,
+        150.0,
+        2,
+        0,
+        0.01,
+    ));
+    fcards.extend(facet_lineage_cards(
+        "worker-3900x",
+        "fp_new:cpu:piper",
+        "piper-cli",
+        "audio/speech/tts",
+        Tier::Small,
+        8.5,
+        2.5,
+        210.0,
+        6,
+        0,
+        0.015,
+    ));
+    fcards.extend(facet_lineage_cards(
+        "worker-3900x",
+        "fp_new:cpu:piper",
+        "piper-minimal",
+        "audio/speech/tts",
+        Tier::Small,
+        3.5,
+        7.5,
+        95.0,
+        6,
+        0,
+        0.022,
+    ));
+
+    let report = plan_prune_with_all_scorecards(&cfg, &BTreeMap::new(), &[], &fcards, None, None);
+    let cli_kept = report
+        .kept
+        .iter()
+        .find(|k| k.name == "piper-cli")
+        .expect("piper-cli leader must be kept");
+    assert!(
+        !cli_kept.sole_provider,
+        "CLI text-to-speech and minimal piper must share canonical TTS capability ownership"
+    );
+    assert_eq!(report.candidates.len(), 1);
+    assert_eq!(report.candidates[0].name, "piper-minimal");
+    assert!(report.candidates[0].dominated);
+}

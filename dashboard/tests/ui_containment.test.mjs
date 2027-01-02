@@ -96,6 +96,7 @@ test('Control Panel exposes unified RouterControlCard (including ewma_alpha, min
 	assert.match(facetCard, /filterFacetScorecardRows/);
 	assert.match(facetCard, /ewma_wh/);
 	assert.match(facetCard, /execution_mode/);
+	assert.match(facetCard, /row\.hardware_fingerprint/);
 
 	const prunePanel = readSrc('lib/components/models/ModelPrunePanel.svelte');
 	assert.match(prunePanel, /\bmin-w-0\b/);
