@@ -223,7 +223,6 @@ fn calibrate_remote_nodes_flag_skips_local_hold_pins_strict_and_records_worker_f
             os: "linux".to_string(),
             ram_total_bytes: 32 * 1024 * 1024 * 1024,
             ram_available_bytes: 16 * 1024 * 1024 * 1024,
-            ram_total_gib: 32.0,
             gpus: vec![crate::hardware::GpuInfo {
                 vendor: "amd".to_string(),
                 index: 0,
