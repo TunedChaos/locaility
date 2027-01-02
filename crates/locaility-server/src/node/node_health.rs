@@ -478,7 +478,39 @@ pub fn spawn_with_usage(
                             }
                         }
                         Err(reason) => {
-                            if health.record_probe_failure(name, &reason, threshold) {
+                            let key_changed = reason
+                                .contains(crate::lan::transport::ERR_KEY_CHANGED)
+                                || reason.contains("changed Ed25519 fingerprint");
+                            if key_changed {
+                                let sdir = usage
+                                    .as_ref()
+                                    .map(|u| u.state_dir().to_path_buf())
+                                    .or_else(|| {
+                                        cfg_snap.source_path.as_ref().and_then(|p| {
+                                            p.parent().map(std::path::Path::to_path_buf)
+                                        })
+                                    })
+                                    .unwrap_or_else(crate::resources::state_dir);
+                                let _ = crate::lan::pairing::audit::append_audit_event(
+                                    &sdir,
+                                    None,
+                                    crate::lan::pairing::audit::AuditRecordInput {
+                                        event: crate::events::NODE_KEY_CHANGED,
+                                        actor: "health_monitor",
+                                        peer_id: None,
+                                        peer_name: Some(name),
+                                        fingerprint: None,
+                                        source_ip: None,
+                                        reason: Some(&reason),
+                                    },
+                                );
+                                if health.mark_node_down_now(name, &reason) {
+                                    eprintln!(
+                                        "locaility-gateway: node '{name}' blocked due to changed key ({reason})"
+                                    );
+                                }
+                                scheduler.mark_node_down(name);
+                            } else if health.record_probe_failure(name, &reason, threshold) {
                                 scheduler.mark_node_down(name);
                                 eprintln!(
                                     "locaility-gateway: node '{name}' marked down ({reason})"

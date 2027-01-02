@@ -15,8 +15,13 @@ use serde_json::{json, Value};
 
 use crate::admin::authorized;
 use crate::error::{json_response, unauthorized_response, GatewayError};
+use crate::events::{PAIR_APPROVED, PAIR_EXPIRED, PAIR_REJECTED, PAIR_REQUESTED};
 use crate::hardware_caps::{node_live_device_budget_gib, probe_remote_hardware, NodeCapability};
 use crate::lan::identity::{IdentityRole, NodeIdentity};
+use crate::lan::pairing::audit::{append_audit_event, read_audit_entries, AuditRecordInput};
+use crate::lan::pairing::revocation::{
+    load_revoked_tombstones, revoke_paired_worker_live, InFlightRevokePolicy,
+};
 use crate::lan::pairing::sas_crypto::accept_worker_handshake_on_coordinator;
 use crate::lan::pairing::store::{
     approve_pending_in_store, list_active_pending, load_approved_nodes, poll_request_for_worker,
@@ -204,6 +209,20 @@ pub async fn post_pair_request(
         Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
 
+    let _ = append_audit_event(
+        &state_dir,
+        Some(&state.events),
+        AuditRecordInput {
+            event: PAIR_REQUESTED,
+            actor: "worker",
+            peer_id: Some(&rec.worker_id),
+            peer_name: Some(&rec.proposed_name),
+            fingerprint: Some(&rec.fingerprint),
+            source_ip: Some(&rec.source_ip),
+            reason: rec.previously_revoked.then_some("previously_revoked"),
+        },
+    );
+
     json_response(
         StatusCode::ACCEPTED,
         &json!({
@@ -218,6 +237,7 @@ pub async fn post_pair_request(
             "expires_at_unix_s": rec.expires_at_unix_s,
             "name_conflict": rec.name_conflict,
             "conflict_source": rec.conflict_source,
+            "previously_revoked": rec.previously_revoked,
         }),
     )
 }
@@ -274,6 +294,19 @@ pub async fn post_pair_poll(
             }),
         ),
         Ok(StorePollOutcome::Expired) => {
+            let _ = append_audit_event(
+                &state_dir,
+                Some(&state.events),
+                AuditRecordInput {
+                    event: PAIR_EXPIRED,
+                    actor: "system",
+                    peer_id: Some(request_id),
+                    peer_name: None,
+                    fingerprint: None,
+                    source_ip: None,
+                    reason: Some("pairing_ttl_expired"),
+                },
+            );
             json_response(StatusCode::OK, &json!({"state": "expired"}))
         }
         Err(e) => json_response(
@@ -306,11 +339,30 @@ pub async fn get_admin_pairing(State(state): State<AppState>, headers: HeaderMap
             })
         })
         .collect();
+    let revoked_nodes: Vec<Value> = load_revoked_tombstones(&state_dir)
+        .into_values()
+        .map(|t| {
+            json!({
+                "fingerprint": t.fingerprint,
+                "worker_id": t.worker_id,
+                "last_name": t.last_name,
+                "revoked_at": t.revoked_at,
+                "actor": t.actor,
+                "reason": t.reason,
+            })
+        })
+        .collect();
+    let audit: Vec<Value> = read_audit_entries(&state_dir, 25)
+        .into_iter()
+        .filter_map(|e| serde_json::to_value(e).ok())
+        .collect();
     json_response(
         StatusCode::OK,
         &json!({
             "pending": pending,
             "paired_nodes": approved,
+            "revoked_nodes": revoked_nodes,
+            "audit": audit,
         }),
     )
 }
@@ -429,6 +481,20 @@ pub async fn post_admin_pairing_approve(
         Err(e) => return GatewayError::invalid_request(e).into_response(),
     };
 
+    let _ = append_audit_event(
+        &state_dir,
+        Some(&state.events),
+        AuditRecordInput {
+            event: PAIR_APPROVED,
+            actor: "admin",
+            peer_id: Some(&approved.worker_id),
+            peer_name: Some(&approved.name),
+            fingerprint: Some(&approved.fingerprint),
+            source_ip: None,
+            reason: None,
+        },
+    );
+
     let (probed_ok, probe_note) =
         finalize_live_paired_node(&state, &state_dir, &approved.name).await;
 
@@ -471,13 +537,75 @@ pub async fn post_admin_pairing_reject(
     let now_s = now_unix_u64();
 
     match reject_pending_in_store(&state_dir, &id, reason, now_s) {
-        Ok(rec) => json_response(
+        Ok(rec) => {
+            let _ = append_audit_event(
+                &state_dir,
+                Some(&state.events),
+                AuditRecordInput {
+                    event: PAIR_REJECTED,
+                    actor: "admin",
+                    peer_id: Some(&rec.worker_id),
+                    peer_name: Some(&rec.proposed_name),
+                    fingerprint: Some(&rec.fingerprint),
+                    source_ip: Some(&rec.source_ip),
+                    reason: rec.reject_reason.as_deref(),
+                },
+            );
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "rejected": true,
+                    "request_id": rec.request_id,
+                    "proposed_name": rec.proposed_name,
+                }),
+            )
+        }
+        Err(e) => GatewayError::invalid_request(e).into_response(),
+    }
+}
+
+pub async fn post_admin_pairing_revoke(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return unauthorized_response();
+    }
+    let req_obj = if body.is_empty() {
+        json!({})
+    } else {
+        match parse_bounded_json_object(&body, 16 * 1024) {
+            Ok(v) => v,
+            Err(e) => return GatewayError::invalid_request(e).into_response(),
+        }
+    };
+    let policy = match InFlightRevokePolicy::parse(req_obj.get("in_flight").and_then(Value::as_str))
+    {
+        Ok(p) => p,
+        Err(e) => return GatewayError::invalid_request(e).into_response(),
+    };
+    let reason = req_obj.get("reason").and_then(Value::as_str);
+
+    match revoke_paired_worker_live(&state, &id, policy, "admin", reason).await {
+        Ok(outcome) => json_response(
             StatusCode::OK,
             &json!({
-                "rejected": true,
-                "request_id": rec.request_id,
-                "proposed_name": rec.proposed_name,
+                "revoked": true,
+                "node": {
+                    "name": outcome.name,
+                    "worker_id": outcome.worker_id,
+                    "fingerprint": outcome.fingerprint,
+                    "in_flight_policy": outcome.in_flight_policy,
+                    "cancelled_requests": outcome.cancelled_requests,
+                    "notified_worker": outcome.notified_worker,
+                }
             }),
+        ),
+        Err(e) if e.contains("not found") => json_response(
+            StatusCode::NOT_FOUND,
+            &json!({"error": {"code": "not_found", "message": e, "type": "invalid_request_error"}}),
         ),
         Err(e) => GatewayError::invalid_request(e).into_response(),
     }

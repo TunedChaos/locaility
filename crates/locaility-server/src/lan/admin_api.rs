@@ -346,6 +346,19 @@ async fn handle_select(
         {
             if let Some(ref lfp) = live_fp {
                 if !existing.fingerprint.is_empty() && lfp != &existing.fingerprint {
+                    let _ = crate::lan::pairing::audit::append_audit_event(
+                        state_dir,
+                        Some(&state.events),
+                        crate::lan::pairing::audit::AuditRecordInput {
+                            event: crate::events::COORDINATOR_KEY_CHANGED,
+                            actor: "client_select",
+                            peer_id: Some(&existing.id),
+                            peer_name: Some(&existing.name),
+                            fingerprint: Some(lfp),
+                            source_ip: None,
+                            reason: Some("pinned_coordinator_fingerprint_changed"),
+                        },
+                    );
                     return json_response(
                         StatusCode::CONFLICT,
                         &json!({
@@ -515,6 +528,19 @@ async fn handle_reconnect(state: &AppState, state_dir: &Path) -> Response {
         let candidates = discover_all_candidates(state_dir, &cfg, None, None, None).await;
         if let Some(cand) = candidates.iter().find(|c| c.id == sel_id) {
             if let Err(e) = verify_and_update_roaming_pin(&mut store, &sel_id, &cand.url).await {
+                let _ = crate::lan::pairing::audit::append_audit_event(
+                    state_dir,
+                    Some(&state.events),
+                    crate::lan::pairing::audit::AuditRecordInput {
+                        event: crate::events::COORDINATOR_KEY_CHANGED,
+                        actor: "client_reconnect",
+                        peer_id: Some(&sel_id),
+                        peer_name: Some(&cand.name),
+                        fingerprint: cand.fingerprint.as_deref(),
+                        source_ip: None,
+                        reason: Some(&e),
+                    },
+                );
                 return json_response(
                     StatusCode::CONFLICT,
                     &json!({

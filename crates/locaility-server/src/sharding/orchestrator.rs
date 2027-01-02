@@ -208,6 +208,23 @@ pub async fn unload_sharded_slot(cfg: &Config, state_dir: &Path, slot_name: &str
     }
 }
 
+/// Tear down any active Mode B sharded or experimental distributed slots that
+/// include `node_name` among their remote workers (issue #168 M4 revocation).
+pub async fn teardown_sharded_slots_for_node(cfg: &Config, state_dir: &Path, node_name: &str) {
+    super::distributed_exec::teardown_experimental_slots_for_node(cfg, state_dir, node_name).await;
+    let matching_slots: Vec<String> = {
+        let guard = active_shards().lock().await;
+        guard
+            .iter()
+            .filter(|(_, sess)| sess.remote_workers.iter().any(|(n, _)| n == node_name))
+            .map(|(slot, _)| slot.clone())
+            .collect()
+    };
+    for slot_name in matching_slots {
+        unload_sharded_slot(cfg, state_dir, &slot_name).await;
+    }
+}
+
 pub async fn load_sharded_slot(
     cfg: &Config,
     state_dir: &Path,

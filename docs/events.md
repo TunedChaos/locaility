@@ -34,6 +34,8 @@ Concrete types: `slot.open`, `slot.idle`, `slot.ready`, `slot.loading`,
 `slot.error`, `queue.enqueued`, `queue.drained`, `task.started`,
 `task.completed`, `task.failed`, `task.cancelled`, `task.hold.released`,
 `node.ready`, `node.up`, `node.down`, `node.draining`, `node.discovered`,
+`node.key_changed`, `node.revoked`, `pair.requested`, `pair.approved`,
+`pair.rejected`, `pair.expired`, `coordinator.key_changed`,
 `model.staged`, `placement.applied`, `placement.released`,
 `energy.ups_on_battery`, `energy.ups_on_line`, `gateway.ready`,
 `gateway.reloaded`, `gateway.stopping`.

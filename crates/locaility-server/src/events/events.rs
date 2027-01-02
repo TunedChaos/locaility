@@ -53,6 +53,14 @@ pub const PLACEMENT_RELEASED: &str = "placement.released";
 pub const CONTROL_STAGED: &str = "control.staged";
 pub const CONTROL_STAGED_APPLIED: &str = "control.staged_applied";
 pub const CONTROL_STAGED_FAILED: &str = "control.staged_failed";
+/// Issue #168 M4: LAN pairing, pin trust, and worker revocation audit events.
+pub const PAIR_REQUESTED: &str = "pair.requested";
+pub const PAIR_APPROVED: &str = "pair.approved";
+pub const PAIR_REJECTED: &str = "pair.rejected";
+pub const PAIR_EXPIRED: &str = "pair.expired";
+pub const COORDINATOR_KEY_CHANGED: &str = "coordinator.key_changed";
+pub const NODE_KEY_CHANGED: &str = "node.key_changed";
+pub const NODE_REVOKED: &str = "node.revoked";
 
 /// Capacity of the replay ring buffer and of the broadcast channel. Both are
 /// bounded so a slow or absent consumer can never grow memory without limit.

@@ -25,6 +25,7 @@
 		};
 		name_conflict: boolean;
 		conflict_source?: string | null;
+		previously_revoked?: boolean;
 		expires_in_s: number;
 		failed_attempts: number;
 		state: string;
@@ -39,15 +40,39 @@
 		slot_count: number;
 	}
 
+	interface RevokedNodeSummary {
+		fingerprint: string;
+		worker_id: string;
+		last_name: string;
+		revoked_at: string;
+		actor: string;
+		reason?: string | null;
+	}
+
+	interface PairingAuditRow {
+		ts: string;
+		event: string;
+		actor: string;
+		peer_id?: string | null;
+		peer_name?: string | null;
+		fingerprint?: string | null;
+		source_ip?: string | null;
+		reason?: string | null;
+	}
+
 	interface PairingPayload {
 		pending?: PendingWorkerRow[];
 		paired_nodes?: PairedNodeSummary[];
+		revoked_nodes?: RevokedNodeSummary[];
+		audit?: PairingAuditRow[];
 	}
 
 	let loading = $state(false);
 	let busyId = $state<string | null>(null);
 	let pending = $state<PendingWorkerRow[]>([]);
 	let pairedNodes = $state<PairedNodeSummary[]>([]);
+	let revokedNodes = $state<RevokedNodeSummary[]>([]);
+	let auditRows = $state<PairingAuditRow[]>([]);
 	let statusMsg = $state<{ text: string; isError: boolean } | null>(null);
 
 	let sasCodes = $state<Record<string, string>>({});
@@ -62,6 +87,8 @@
 		if (res.ok) {
 			pending = res.data.pending ?? [];
 			pairedNodes = res.data.paired_nodes ?? [];
+			revokedNodes = res.data.revoked_nodes ?? [];
+			auditRows = (res.data.audit ?? []).slice().reverse().slice(0, 8);
 		} else if (res.status !== 401) {
 			statusMsg = { text: `Worker pairing unavailable (${res.message})`, isError: true };
 		}
@@ -150,7 +177,7 @@
 <CollapsibleCard
 	id="worker-pairing"
 	title="Pending Worker Pairing Requests"
-	countBadge={`${pending.length} pending · ${pairedNodes.length} paired`}
+	countBadge={`${pending.length} pending · ${pairedNodes.length} paired${revokedNodes.length > 0 ? ` · ${revokedNodes.length} revoked` : ''}`}
 >
 	{#snippet headerActions()}
 		<button
@@ -216,6 +243,14 @@
 									class="badge badge-xs h-auto py-0.5 leading-tight whitespace-normal [overflow-wrap:anywhere] border-error/50 bg-error/15 font-mono font-semibold text-error"
 								>
 									name collides with {row.conflict_source ?? 'existing'} node (rename required)
+								</span>
+							{/if}
+							{#if row.previously_revoked}
+								<span
+									data-testid="pending-previously-revoked"
+									class="badge badge-xs h-auto py-0.5 leading-tight whitespace-normal [overflow-wrap:anywhere] border-error/50 bg-error/15 font-mono font-semibold text-error"
+								>
+									previously revoked key (explicit re-approval required)
 								</span>
 							{/if}
 						</div>
@@ -325,6 +360,55 @@
 						>
 							{pn.name} · {pn.url} · {pn.slot_count} slot(s)
 						</span>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
+		{#if revokedNodes.length > 0}
+			<div
+				data-testid="revoked-workers-section"
+				class="flex w-full min-w-0 flex-col gap-1.5 rounded-lg border border-error/35 bg-error/5 p-2.5"
+			>
+				<span class="text-[11px] font-semibold text-error/90">
+					Revoked Worker Tombstones ({revokedNodes.length})
+				</span>
+				<div class="flex min-w-0 flex-wrap gap-1.5">
+					{#each revokedNodes as rn (rn.fingerprint)}
+						<span
+							class="badge badge-sm h-auto max-w-full py-0.5 leading-tight whitespace-normal [overflow-wrap:anywhere] border-error/40 bg-error/10 font-mono text-[11px] text-error"
+							title={rn.fingerprint}
+						>
+							{rn.last_name}{rn.reason ? ` (${rn.reason})` : ''} · {rn.fingerprint.slice(0, 19)}...
+						</span>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
+		{#if auditRows.length > 0}
+			<div
+				data-testid="pairing-audit-section"
+				class="flex w-full min-w-0 flex-col gap-1.5 rounded-lg border border-base-300 bg-base-100/60 p-2.5"
+			>
+				<span class="text-[11px] font-semibold text-base-content/70">
+					Recent Pairing &amp; Trust Audit ({auditRows.length})
+				</span>
+				<div class="flex w-full min-w-0 flex-col gap-1">
+					{#each auditRows as entry, idx (`${entry.ts}-${entry.event}-${idx}`)}
+						<div class="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-base-content/70 [overflow-wrap:anywhere]">
+							<span class="badge badge-xs h-auto py-0.5 leading-tight whitespace-normal [overflow-wrap:anywhere] border-base-300 bg-base-200 font-mono">
+								{entry.event}
+							</span>
+							{#if entry.peer_name}
+								<span class="min-w-0 font-semibold text-base-content/85">{entry.peer_name}</span>
+							{/if}
+							<span class="min-w-0 text-base-content/55">by {entry.actor}</span>
+							{#if entry.reason}
+								<span class="min-w-0 text-base-content/65">({entry.reason})</span>
+							{/if}
+							<span class="ml-auto min-w-0 text-[10px] text-base-content/50">{entry.ts}</span>
+						</div>
 					{/each}
 				</div>
 			</div>

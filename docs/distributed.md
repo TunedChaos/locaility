@@ -307,6 +307,28 @@ Workers on the LAN can request to join a coordinator without SSH access or manua
   - Approve with `locaility node approve <request-id|name> --code <DDD-DDD> [--as <node-name>]` (or `--fingerprint sha256:<64-hex>`) or in `/dashboard/nodes` (`POST /admin/nodes/pairing/{id}/approve`); reject with `locaility node reject <request-id|name> [--reason <text>]` (`POST /admin/nodes/pairing/{id}/reject`).
   - On approval, the coordinator mints a unique per-worker 32-byte bearer token and distinct 32-byte HMAC signing key in `0600` `<state_dir>/pairing/credentials.json` (never raw secrets in `config.json`), seals the bundle with ChaCha20-Poly1305 AEAD derived from the mutual X25519+Ed25519 transcript for authenticated `POST /pair/poll` delivery to `0600` `<worker_state_dir>/pairing/worker_credentials.json` (`require_signed: true`, `allow_plaintext: false`, `allow_downloads: false`, `allow_remote_host_priv: false`, and Mode B `allowed_coordinators`), registers the worker under `lan://<host>:18770` (`source: "paired"`, static wins on collision), and probes `/health` plus live `/hardware` (#60) to derive reserve-honoring slots without unloading or interrupting busy workers.
 
+### Worker Revocation, Tombstones, Structured Trust Audit, and Manual LAN Firewall Reference
+
+- **Coordinator revocation (`locaility node revoke <name|id|fingerprint> [--in-flight cancel|drain] [--reason <text>]`, `POST /admin/nodes/pairing/{id}/revoke`, and Dashboard `Revoke` on paired `NodeCard`s):**
+  - Immediately removes the paired worker from routable `Config.nodes` and `Scheduler` placement, deletes its `LOCAILITY_PAIRED_*` secrets from `0600` `<state_dir>/pairing/credentials.json` and in-memory registries, tears down active Mode B sharded RPC (`/rpc/stop`) and experimental distributed (`/distributed/stop`) sessions, and applies the chosen in-flight policy: `cancel` (default, immediately aborting active requests dispatched onto that worker with reason `node_revoked`) or `drain` (allowing already-running requests to finish with zero new placement).
+  - Delivers a best-effort Bearer + HMAC-signed `POST /pair/revoke` notice over `locaility-lan-v1` so the live worker immediately drops `0600` `worker_credentials.json`, flips its atomic `revoked` guard to reject any replayed old tokens (`401`), and stops active RPC/distributed worker sessions.
+  - Writes a persistent `0600` tombstone in `<state_dir>/pairing/revoked.json` keyed by the worker's Ed25519 fingerprint (`sha256:<64-hex>`). Tombstones survive coordinator restarts and discovery refreshes (`static`, `file`, `env`, and `paired` coexist cleanly without resurrecting a revoked key). A revoked worker can rejoin only by submitting a fresh SAS join request (surfaced with `previously_revoked: true` in CLI and `/dashboard/nodes`) and receiving explicit fresh admin approval, which clears the tombstone and issues brand-new credentials.
+- **Worker-initiated leave (`locaility node leave [--yes] [--json]`):**
+  - Immediately deletes `0600` `<worker_state_dir>/pairing/worker_credentials.json` on the worker host and records a local `node.revoked` (`actor: "worker_leave"`) audit entry.
+- **Secret-free `0600` audit log & gateway events (`<state_dir>/pairing/audit.jsonl`):**
+  - Every pairing and trust transition appends one control-character-sanitized JSONL line (ANSI CSI/OSC sequences, C0/C1 controls, newlines, and Unicode bidi overrides stripped; zero tokens, signing keys, or SAS codes) to `0600` `<state_dir>/pairing/audit.jsonl` (bounded to the most recent 2,000 entries) and emits the matching `EventBus` event: `pair.requested`, `pair.approved`, `pair.rejected`, `pair.expired`, `coordinator.key_changed`, `node.key_changed`, and `node.revoked`.
+- **Manual LAN host firewall reference (operator-managed only; LocAIlity never edits firewall rules, router NAT, or UPnP):**
+  - LAN discovery and pairing use link-local mDNS (`UDP 5353`), the opt-in encrypted coordinator LAN listener (`TCP 18769` by default), and the `locaility-node` worker port (`TCP 18770` by default). Keep all rules scoped to your trusted LAN subnet (example placeholder `192.0.2.0/24` / `2001:db8::/64`; never expose ports to the public internet):
+    ```sh
+    # Linux (ufw, manual operator reference on trusted LAN interface eth0):
+    sudo ufw allow in on eth0 from 192.0.2.0/24 to any port 5353 proto udp
+    sudo ufw allow in on eth0 from 192.0.2.0/24 to any port 18769 proto tcp   # coordinator LAN listener
+    sudo ufw allow in on eth0 from 192.0.2.0/24 to any port 18770 proto tcp   # worker locaility-node
+
+    # Linux (firewalld, manual operator reference):
+    sudo firewall-cmd --zone=internal --add-service=mdns --add-port=18769/tcp --add-port=18770/tcp
+    ```
+
 ### Step D (optional): tune routing with node fields
 
 Every `nodes.<name>` entry (static or discovered) accepts these routing fields on top of the transport fields in the node authentication section:

@@ -39,9 +39,11 @@
 		onStatusMessage?: (msg: string, isError?: boolean) => void;
 	} = $props();
 
-	let pendingOp = $state<'remove' | 'rotate_token' | 'update' | null>(null);
+	let pendingOp = $state<'remove' | 'revoke' | 'rotate_token' | 'update' | null>(null);
 	let purgeRemote = $state(false);
 	let fromSource = $state(false);
+	let revokeInFlight = $state<'cancel' | 'drain'>('cancel');
+	let revokeReason = $state('');
 	let busy = $state(false);
 
 	const name = $derived(kind === 'host' ? host?.name || 'local' : worker?.name || 'worker');
@@ -217,6 +219,31 @@
 		if (pendingOp === 'update') return { from_source: fromSource };
 		return {};
 	}
+
+	async function runRevokePairedWorker(): Promise<void> {
+		if (!worker || busy) return;
+		busy = true;
+		const res = await apiPost<{ node?: { cancelled_requests?: number; in_flight_policy?: string } }>(
+			`/admin/nodes/pairing/${encodeURIComponent(worker.name)}/revoke`,
+			{
+				in_flight: revokeInFlight,
+				reason: revokeReason.trim() || undefined
+			}
+		);
+		busy = false;
+		pendingOp = null;
+		if (res.ok) {
+			const cancelled = res.data?.node?.cancelled_requests ?? 0;
+			revokeReason = '';
+			onStatusMessage?.(
+				`Revoked paired worker '${worker.name}' (${revokeInFlight}; cancelled ${cancelled} active request(s)).`,
+				false
+			);
+			await Promise.all([gatewayStore.refreshCore(), controlStore.loadState()]);
+		} else {
+			onStatusMessage?.(res.message, true);
+		}
+	}
 </script>
 
 <div
@@ -319,7 +346,19 @@
 				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => onEditWorker?.(worker)}>Edit</button>
 				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => (pendingOp = pendingOp === 'rotate_token' ? null : 'rotate_token')}>Rotate Token</button>
 				<button type="button" disabled={busy} class="btn btn-ghost btn-xs" onclick={() => (pendingOp = pendingOp === 'update' ? null : 'update')}>Update</button>
-				<button type="button" disabled={busy} class="btn btn-ghost btn-xs text-error" onclick={() => (pendingOp = pendingOp === 'remove' ? null : 'remove')}>Remove</button>
+				{#if worker.source === 'paired'}
+					<button
+						type="button"
+						disabled={busy}
+						data-testid="revoke-paired-node-{worker.name}"
+						class="btn btn-ghost btn-xs text-error"
+						onclick={() => (pendingOp = pendingOp === 'revoke' ? null : 'revoke')}
+					>
+						Revoke
+					</button>
+				{:else}
+					<button type="button" disabled={busy} class="btn btn-ghost btn-xs text-error" onclick={() => (pendingOp = pendingOp === 'remove' ? null : 'remove')}>Remove</button>
+				{/if}
 			{/if}
 		</div>
 	</div>
@@ -465,8 +504,30 @@
 	</div>
 
 	{#if kind === 'worker' && worker && pendingOp}
-		<div class="mt-1 flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="alert">
-			{#if pendingOp === 'remove'}
+		<div class="mt-1 flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs [overflow-wrap:anywhere]" role="alert">
+			{#if pendingOp === 'revoke'}
+				<span class="min-w-0 font-medium text-error">
+					Revoke paired worker {worker.name} and record tombstone?
+				</span>
+				<label class="inline-flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-base-content/80">
+					<span class="shrink-0 whitespace-nowrap">In-flight:</span>
+					<select
+						bind:value={revokeInFlight}
+						data-testid="revoke-inflight-select-{worker.name}"
+						class="select select-bordered select-xs max-w-full min-w-0 font-mono"
+					>
+						<option value="cancel">cancel (abort immediately)</option>
+						<option value="drain">drain (finish active)</option>
+					</select>
+				</label>
+				<input
+					type="text"
+					maxlength="120"
+					placeholder="Reason (optional)"
+					bind:value={revokeReason}
+					class="input input-bordered input-xs min-w-0 flex-1 basis-36"
+				/>
+			{:else if pendingOp === 'remove'}
 				<span class="font-medium text-error">Remove worker {worker.name}?</span>
 				<label class="inline-flex items-center gap-1.5 text-xs text-base-content/80">
 					<input type="checkbox" bind:checked={purgeRemote} class="checkbox checkbox-xs" />
@@ -482,12 +543,22 @@
 				</label>
 			{/if}
 			<div class="ml-auto flex flex-wrap items-center gap-1.5">
-				{#if activeNodeLocks.length > 0}
-					<button type="button" disabled={busy} class="btn btn-warning btn-xs" onclick={() => runWorkerAction(pendingOp!, 'stage_when_idle', confirmOpArgs())}>
+				{#if pendingOp === 'revoke'}
+					<button
+						type="button"
+						disabled={busy}
+						data-testid="confirm-revoke-paired-node-{worker.name}"
+						class="btn btn-error btn-xs"
+						onclick={() => void runRevokePairedWorker()}
+					>
+						Confirm revoke
+					</button>
+				{:else if activeNodeLocks.length > 0}
+					<button type="button" disabled={busy} class="btn btn-warning btn-xs" onclick={() => runWorkerAction(pendingOp as 'remove' | 'rotate_token' | 'update', 'stage_when_idle', confirmOpArgs())}>
 						Stage for idle
 					</button>
 				{:else}
-					<button type="button" disabled={busy} class="btn btn-xs {pendingOp === 'remove' ? 'btn-error' : 'btn-primary'}" onclick={() => runWorkerAction(pendingOp!, 'immediate', confirmOpArgs())}>
+					<button type="button" disabled={busy} class="btn btn-xs {pendingOp === 'remove' ? 'btn-error' : 'btn-primary'}" onclick={() => runWorkerAction(pendingOp as 'remove' | 'rotate_token' | 'update', 'immediate', confirmOpArgs())}>
 						Confirm {pendingOp}
 					</button>
 				{/if}

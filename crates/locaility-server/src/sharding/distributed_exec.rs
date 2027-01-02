@@ -98,6 +98,20 @@ pub async fn unload_experimental_slot(cfg: &Config, state_dir: &Path, slot_name:
     }
 }
 
+pub async fn teardown_experimental_slots_for_node(cfg: &Config, state_dir: &Path, node_name: &str) {
+    let matching_slots: Vec<String> = {
+        let guard = active_exp_sessions().lock().await;
+        guard
+            .iter()
+            .filter(|(_, sess)| sess.remote_workers.iter().any(|(n, _)| n == node_name))
+            .map(|(slot, _)| slot.clone())
+            .collect()
+    };
+    for slot_name in matching_slots {
+        unload_experimental_slot(cfg, state_dir, &slot_name).await;
+    }
+}
+
 async fn start_one_dist_worker(
     node_name: &str,
     node: &NodeConfig,

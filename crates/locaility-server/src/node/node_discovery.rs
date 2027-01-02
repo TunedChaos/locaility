@@ -167,7 +167,12 @@ pub fn merge_nodes(
 /// label in /admin/nodes). Seeds are not probed here; see probe_seeds.
 pub fn discover_into(state: &AppState) -> Result<DiscoveryOutcome, String> {
     let state_dir = state_dir_for_state(state);
-    let approved_paired = crate::lan::pairing::store::load_approved_nodes(&state_dir);
+    let revoked_fps = crate::lan::pairing::revocation::load_revoked_tombstones(&state_dir);
+    let approved_paired: BTreeMap<String, crate::lan::pairing::store::ApprovedPairedNode> =
+        crate::lan::pairing::store::load_approved_nodes(&state_dir)
+            .into_iter()
+            .filter(|(_, pnode)| !revoked_fps.contains_key(&pnode.fingerprint))
+            .collect();
     let nodes_configured = !state
         .config
         .read()
@@ -425,8 +430,11 @@ pub fn run_startup(state: &AppState) {
         .discovery
         .mode
         .clone();
-    let has_paired =
-        !crate::lan::pairing::store::load_approved_nodes(&state_dir_for_state(state)).is_empty();
+    let sdir = state_dir_for_state(state);
+    let revoked_fps = crate::lan::pairing::revocation::load_revoked_tombstones(&sdir);
+    let has_paired = crate::lan::pairing::store::load_approved_nodes(&sdir)
+        .values()
+        .any(|pnode| !revoked_fps.contains_key(&pnode.fingerprint));
     if mode == "static" && !has_paired {
         return;
     }

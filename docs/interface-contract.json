@@ -390,6 +390,7 @@
       { "path": "/admin/nodes/pairing", "methods": ["GET"] },
       { "path": "/admin/nodes/pairing/{id}/approve", "methods": ["POST"] },
       { "path": "/admin/nodes/pairing/{id}/reject", "methods": ["POST"] },
+      { "path": "/admin/nodes/pairing/{id}/revoke", "methods": ["POST"] },
       { "path": "/admin/nodes/{name}/control/backups/restore", "methods": ["POST"] },
       { "path": "/admin/nodes/{name}/control/config", "methods": ["POST"] },
       { "path": "/admin/nodes/{name}/control/models", "methods": ["GET", "POST"] },

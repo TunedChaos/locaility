@@ -7,6 +7,10 @@
 mod join;
 pub use join::cmd_join;
 
+#[path = "cli_node_revoke.rs"]
+mod revoke;
+pub use revoke::{cmd_leave, cmd_revoke};
+
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -86,12 +90,18 @@ pub fn cmd_pending(argv: &[String], state_dir: &Path) -> i32 {
             .get("name_conflict")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let note = if conflict {
-            " [NAME CONFLICT: pass --as]"
-        } else {
-            ""
-        };
-        println!("{req_id:<26} {name:<18} {url:<26} expires_in={exp}s{note}");
+        let prev_revoked = r
+            .get("previously_revoked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut notes = String::new();
+        if conflict {
+            notes.push_str(" [NAME CONFLICT: pass --as]");
+        }
+        if prev_revoked {
+            notes.push_str(" [PREVIOUSLY REVOKED]");
+        }
+        println!("{req_id:<26} {name:<18} {url:<26} expires_in={exp}s{notes}");
     }
     0
 }
@@ -471,6 +481,44 @@ mod tests {
         );
         assert!(!load_approved_nodes(&dir).contains_key("worker-reject-me"));
         assert!(list_active_pending(&dir, now_u64()).is_empty());
+
+        // Revoking worker-approved-cli removes it from approved_nodes and writes tombstone.
+        assert_eq!(
+            cmd_revoke(
+                &[
+                    "worker-approved-cli".into(),
+                    "--in-flight".into(),
+                    "drain".into(),
+                    "--reason".into(),
+                    "retired".into(),
+                    "--yes".into(),
+                    "--json".into(),
+                ],
+                &dir,
+            ),
+            0
+        );
+        assert!(!load_approved_nodes(&dir).contains_key("worker-approved-cli"));
+        assert!(crate::lan::pairing::revocation::is_fingerprint_revoked(
+            &dir,
+            &wid1.fingerprint()
+        ));
+
+        // Worker-side `locaility node leave` drops worker_credentials.json.
+        let wdir = dir.join("worker-state");
+        crate::lan::pairing::store::save_worker_credentials(
+            &wdir,
+            &crate::lan::pairing::store::WorkerPairedCredentials {
+                node_id: "worker-approved-cli".into(),
+                bearer_token: "1".repeat(64),
+                signing_key: "2".repeat(64),
+                require_signed: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cmd_leave(&["--yes".into(), "--json".into()], &wdir), 0);
+        assert!(crate::lan::pairing::store::load_worker_credentials(&wdir).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

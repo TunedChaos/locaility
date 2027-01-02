@@ -24,7 +24,7 @@ use crate::node_transport::{hex_encode, sha256_hex};
 
 static PAIRING_STORE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-fn store_lock() -> &'static Mutex<()> {
+pub(super) fn store_lock() -> &'static Mutex<()> {
     PAIRING_STORE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
@@ -51,6 +51,8 @@ pub struct PendingPairingRecord {
     pub hardware_summary: Value,
     pub name_conflict: bool,
     pub conflict_source: Option<String>,
+    #[serde(default)]
+    pub previously_revoked: bool,
     pub created_at_unix_s: u64,
     pub expires_at_unix_s: u64,
     pub failed_attempts: u32,
@@ -80,6 +82,7 @@ impl PendingPairingRecord {
             "hardware_summary": self.hardware_summary,
             "name_conflict": self.name_conflict,
             "conflict_source": self.conflict_source,
+            "previously_revoked": self.previously_revoked,
             "created_at_unix_s": self.created_at_unix_s,
             "expires_at_unix_s": self.expires_at_unix_s,
             "expires_in_s": remaining,
@@ -106,19 +109,19 @@ struct PendingStoreDoc {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PairedSecretsDoc {
+pub(super) struct PairedSecretsDoc {
     #[serde(default = "default_schema_v1")]
-    schema_version: u32,
+    pub(super) schema_version: u32,
     #[serde(default)]
-    secrets: BTreeMap<String, String>,
+    pub(super) secrets: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ApprovedNodesDoc {
+pub(super) struct ApprovedNodesDoc {
     #[serde(default = "default_schema_v1")]
-    schema_version: u32,
+    pub(super) schema_version: u32,
     #[serde(default)]
-    nodes: BTreeMap<String, ApprovedPairedNode>,
+    pub(super) nodes: BTreeMap<String, ApprovedPairedNode>,
 }
 
 fn default_schema_v1() -> u32 {
@@ -207,11 +210,11 @@ pub struct NewPendingInput {
     pub now_unix_s: u64,
 }
 
-fn pairing_dir(state_dir: &Path) -> PathBuf {
+pub(super) fn pairing_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("pairing")
 }
 
-fn write_private_json<T: Serialize>(path: &Path, doc: &T) -> Result<(), String> {
+pub(super) fn write_private_json<T: Serialize>(path: &Path, doc: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create pairing dir: {e}"))?;
         #[cfg(unix)]
@@ -230,7 +233,7 @@ fn write_private_json<T: Serialize>(path: &Path, doc: &T) -> Result<(), String> 
     Ok(())
 }
 
-fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+pub(super) fn read_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<T>(&s).ok())
@@ -348,6 +351,8 @@ pub fn register_pending_request(
 ) -> Result<PendingPairingRecord, String> {
     let proposed = validate_node_name(&input.proposed_name)?;
     crate::node_transport::validate_node_transport_url(&input.worker_url, false)?;
+    let prev_revoked = super::revocation::is_fingerprint_revoked(state_dir, &input.fingerprint);
+    let clean_version = super::audit::sanitize_untrusted_label(&input.version, 64);
 
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
     let pdir = pairing_dir(state_dir);
@@ -401,11 +406,12 @@ pub fn register_pending_request(
         proposed_name: proposed,
         assigned_name: None,
         worker_url: input.worker_url,
-        version: input.version,
+        version: clean_version,
         source_ip: ip_str,
         hardware_summary: input.hardware_summary,
         name_conflict: conflict.is_some(),
         conflict_source: conflict.map(str::to_string),
+        previously_revoked: prev_revoked,
         created_at_unix_s: input.now_unix_s,
         expires_at_unix_s: input.now_unix_s.saturating_add(PAIRING_TTL_S),
         failed_attempts: 0,
@@ -591,6 +597,8 @@ pub fn approve_pending_in_store(
     doc.requests[idx].pair_key_hex.clear();
     doc.requests[idx].sealed_credentials_b64 = Some(sealed);
     write_private_json(&pending_path, &doc)?;
+    drop(_guard);
+    let _ = super::revocation::clear_revoked_tombstone(state_dir, &approved.fingerprint);
 
     Ok(approved)
 }
@@ -636,9 +644,8 @@ pub fn reject_pending_in_store(
 
     doc.requests[idx].state = PairingDecisionState::Rejected;
     doc.requests[idx].reject_reason = reason
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(|s| super::audit::sanitize_untrusted_label(s, 256))
+        .filter(|s| !s.is_empty());
     doc.requests[idx].pair_key_hex.clear();
     doc.requests[idx].sealed_credentials_b64 = None;
     let out = doc.requests[idx].clone();
@@ -722,18 +729,4 @@ pub fn load_approved_nodes(state_dir: &Path) -> BTreeMap<String, ApprovedPairedN
     approved_doc.nodes
 }
 
-pub fn save_worker_credentials(
-    state_dir: &Path,
-    creds: &WorkerPairedCredentials,
-) -> Result<(), String> {
-    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let path = pairing_dir(state_dir).join("worker_credentials.json");
-    write_private_json(&path, creds)
-}
-
-pub fn load_worker_credentials(state_dir: &Path) -> Option<WorkerPairedCredentials> {
-    let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let path = pairing_dir(state_dir).join("worker_credentials.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<WorkerPairedCredentials>(&text).ok()
-}
+pub use super::revocation::{load_worker_credentials, save_worker_credentials};

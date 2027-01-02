@@ -89,6 +89,14 @@ const ADMIN_OPS: &[AdminOpSpec] = &[
         has_body: true,
     },
     AdminOpSpec {
+        path: "/admin/nodes/pairing/{id}/revoke",
+        method: "post",
+        tag: "Slots & Nodes",
+        summary: "Revoke an approved paired worker node and record a persistent tombstone",
+        description: "Immediately removes paired worker `{id}` from routable `Config.nodes`, invalidates its `0600` credentials, tears down active Mode B RPC/distributed sessions, applies `in_flight` (`cancel` default or `drain`), sends a best-effort signed `/pair/revoke` notice, and records a `0600` `revoked.json` tombstone plus `node.revoked` audit entry.",
+        has_body: true,
+    },
+    AdminOpSpec {
         path: "/admin/nodes/events",
         method: "post",
         tag: "Slots & Nodes",

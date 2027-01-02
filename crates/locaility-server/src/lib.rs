@@ -152,6 +152,10 @@ pub fn router(state: state::AppState) -> Router {
             post(lan::pairing::protocol_http::post_admin_pairing_reject),
         )
         .route(
+            "/admin/nodes/pairing/{id}/revoke",
+            post(lan::pairing::protocol_http::post_admin_pairing_revoke),
+        )
+        .route(
             "/pair/request",
             post(lan::pairing::protocol_http::post_pair_request),
         )

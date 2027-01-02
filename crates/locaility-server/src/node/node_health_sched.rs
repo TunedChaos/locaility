@@ -139,4 +139,43 @@ impl Scheduler {
             .map(|s| (s.name.clone(), s.node.clone()))
             .collect()
     }
+
+    /// Immediately disable routing to a revoked paired worker and drop its
+    /// scheduler slots (or keep active slots in `Error` state only while
+    /// draining in-flight requests under `--in-flight drain`).
+    pub fn remove_paired_node_slots(&self, node: &str, keep_busy_draining: bool) {
+        let cfg = self.inner.cfg.read().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.down_nodes.insert(node.to_string());
+        st.disabled_nodes.insert(node.to_string());
+        let mut removed_slots: Vec<String> = Vec::new();
+        st.slots.retain_mut(|slot| {
+            if slot.node == node {
+                removed_slots.push(slot.name.clone());
+                if keep_busy_draining && slot.in_flight > 0 {
+                    slot.state = SlotState::Error;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                if slot.shard_nodes.iter().any(|n| n == node) && slot.in_flight == 0 {
+                    slot.state = SlotState::Empty;
+                    slot.model = None;
+                    slot.api_model = None;
+                    slot.base_url = None;
+                    slot.shard_plan = None;
+                    slot.loaded_at = None;
+                }
+                true
+            }
+        });
+        crate::sched_nodes::sync_node_meta(&cfg, &mut st);
+        drop(st);
+        drop(cfg);
+        if !removed_slots.is_empty() {
+            self.inner.lb.invalidate_slots(&removed_slots);
+        }
+        self.inner.notify.notify_waiters();
+    }
 }
