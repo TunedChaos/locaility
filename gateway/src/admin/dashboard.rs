@@ -3,7 +3,7 @@
 //! Static SPA asset server for `GET /dashboard` and `GET /dashboard/{*path}`.
 //!
 //! Serves the embedded SvelteKit + Tailwind v4 + DaisyUI v5 bundle compiled by
-//! `gateway/build.rs` (zero CDN). Immutable hashed assets under
+//! `crates/locaility-dashboard/build.rs` (zero CDN). Immutable hashed assets under
 //! `_app/immutable/*` receive long-lived `immutable` cache headers, missing
 //! `_app/*` or dotted asset paths return `404 Not Found` (never HTML), and
 //! extensionless client routes fall back to `200.html` with `no-store`.
@@ -13,7 +13,7 @@ use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
 
-include!(concat!(env!("OUT_DIR"), "/dashboard_bundle.rs"));
+pub use locaility_dashboard::{lookup_asset, ASSETS, FALLBACK_HTML};
 
 const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const CACHE_NO_STORE: &str = "no-store";
@@ -57,8 +57,7 @@ pub async fn handle_subpath(Path(path): Path<String>) -> Response {
         return handle().await;
     }
 
-    if let Ok(idx) = ASSETS.binary_search_by_key(&clean, |(rel, _, _, _)| *rel) {
-        let (_, content_type, is_immutable, bytes) = ASSETS[idx];
+    if let Some((content_type, is_immutable, bytes)) = lookup_asset(clean) {
         let cache = if is_immutable {
             CACHE_IMMUTABLE
         } else {

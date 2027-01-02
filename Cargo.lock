@@ -478,6 +478,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "locaility-dashboard"
+version = "0.39.2"
+
+[[package]]
 name = "locaility-gateway"
 version = "0.48.1"
 dependencies = [
@@ -491,6 +495,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "locaility-dashboard",
  "rusqlite",
  "serde",
  "serde_json",

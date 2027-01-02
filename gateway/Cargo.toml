@@ -4,7 +4,6 @@ name = "locaility-gateway"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 license.workspace = true
 authors.workspace = true
 description = "Production gateway for LocAIlity: one local OpenAI-compatible endpoint that coordinates model slots, queues, and usage logging."
@@ -14,6 +13,7 @@ name = "locaility-gateway"
 path = "src/main.rs"
 
 [dependencies]
+locaility-dashboard.workspace = true
 tokio.workspace = true
 axum.workspace = true
 hyper.workspace = true

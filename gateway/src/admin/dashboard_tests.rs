@@ -269,3 +269,22 @@ async fn router_serves_dashboard_routes_trailing_slash_and_preserves_ws() {
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn locaility_dashboard_crate_isolates_build_rs_and_lookup_asset() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        !manifest_dir.join("build.rs").exists(),
+        "SvelteKit build.rs must be isolated in crates/locaility-dashboard/build.rs"
+    );
+    let (js_path, _, _, _) = locaility_dashboard::ASSETS
+        .iter()
+        .copied()
+        .find(|(p, _, _, _)| p.starts_with("_app/immutable/") && p.ends_with(".js"))
+        .expect("expected immutable js asset");
+    let (mime, imm, bytes) = locaility_dashboard::lookup_asset(js_path).expect("lookup_asset hit");
+    assert!(mime.starts_with("application/javascript"));
+    assert!(imm);
+    assert!(!bytes.is_empty());
+    assert!(locaility_dashboard::lookup_asset("_app/immutable/missing.js").is_none());
+}

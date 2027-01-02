@@ -1,6 +1,6 @@
-// gateway/build.rs
+// crates/locaility-dashboard/build.rs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Builds the SvelteKit static bundle in `../dashboard` and emits
+//! Builds the SvelteKit static bundle in `../../dashboard` and emits
 //! `$OUT_DIR/dashboard_bundle.rs` embedding `200.html` and all static assets.
 
 use std::env;
@@ -11,24 +11,24 @@ use std::process::Command;
 fn main() {
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"));
-    let dashboard_dir = manifest_dir.join("..").join("dashboard");
+    let dashboard_dir = manifest_dir.join("../..").join("dashboard");
     let build_dir = dashboard_dir.join("build");
     let fallback_html = build_dir.join("200.html");
 
     println!("cargo:rerun-if-env-changed=LOCAILITY_SKIP_DASHBOARD_BUILD");
     for rel in [
-        "../VERSION",
-        "../dashboard/package.json",
-        "../dashboard/package-lock.json",
-        "../dashboard/vite.config.ts",
-        "../dashboard/tsconfig.json",
+        "../../VERSION",
+        "../../dashboard/package.json",
+        "../../dashboard/package-lock.json",
+        "../../dashboard/vite.config.ts",
+        "../../dashboard/tsconfig.json",
     ] {
         println!("cargo:rerun-if-changed={rel}");
     }
-    emit_rerun_tree(&dashboard_dir.join("src"), "../dashboard/src");
+    emit_rerun_tree(&dashboard_dir.join("src"), "../../dashboard/src");
     let static_dir = dashboard_dir.join("static");
     if static_dir.exists() {
-        emit_rerun_tree(&static_dir, "../dashboard/static");
+        emit_rerun_tree(&static_dir, "../../dashboard/static");
     }
 
     let skip_build =
